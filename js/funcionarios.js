@@ -474,10 +474,23 @@ async function salvarFuncionario() {
             return;
         }
 
-        // Verificar se CPF já existe
-        const cpfExistente = await db.collection('funcionarios').where('cpf', '==', cpf).get();
-        if (!cpfExistente.empty) {
-            mostrarMensagem('Já existe um funcionário cadastrado com este CPF', 'warning');
+        // Verificar se já existe um colaborador ATIVO com este CPF
+        // Colaboradores já desligados (Inativo / Demitido / Desligado) podem ser cadastrados novamente em um novo contrato
+        const cpfLimpo = cpf.replace(/\D/g, '');
+        const [snapFormatado, snapLimpo] = await Promise.all([
+            db.collection('funcionarios').where('cpf', '==', cpf).get(),
+            cpfLimpo !== cpf ? db.collection('funcionarios').where('cpf', '==', cpfLimpo).get() : Promise.resolve({ docs: [] })
+        ]);
+
+        const docsMesmoCpf = [...snapFormatado.docs, ...snapLimpo.docs];
+        const possuiCadastroAtivo = docsMesmoCpf.some(doc => {
+            const dados = doc.data() || {};
+            const statusUpper = String(dados.status || 'Ativo').trim().toUpperCase();
+            return statusUpper !== 'INATIVO' && statusUpper !== 'DEMITIDO' && statusUpper !== 'DESLIGADO';
+        });
+
+        if (possuiCadastroAtivo) {
+            mostrarMensagem('Já existe um colaborador ATIVO cadastrado com este CPF', 'warning');
             return;
         }
 
@@ -1715,7 +1728,16 @@ async function processarArquivoCSV() {
             const empresasMap = new Map(empresasSnap.docs.map(doc => [doc.data().nome.toLowerCase(), { id: doc.id, setores: doc.data().setores || [], funcoes: doc.data().funcoes || [] }]));
 
             const funcionariosSnap = await db.collection('funcionarios').get();
-            const cpfsExistentes = new Set(funcionariosSnap.docs.map(doc => doc.data().cpf));
+            // Considera apenas CPFs de colaboradores ATIVOS para permitir novo contrato de ex-colaboradores desligados
+            const cpfsExistentes = new Set(
+                funcionariosSnap.docs
+                    .filter(doc => {
+                        const statusUpper = String(doc.data().status || 'Ativo').trim().toUpperCase();
+                        return statusUpper !== 'INATIVO' && statusUpper !== 'DEMITIDO' && statusUpper !== 'DESLIGADO';
+                    })
+                    .map(doc => String(doc.data().cpf || '').replace(/\D/g, ''))
+                    .filter(Boolean)
+            );
 
             for (const [index, row] of data.entries()) {
                 const linhaNum = index + 2; // +1 para o índice base 1, +1 para o cabeçalho
@@ -1749,7 +1771,7 @@ async function processarArquivoCSV() {
                 if (!erroMsg && !validarCPF(funcionario.cpf)) {
                     erroMsg = `CPF inválido: ${funcionario.cpf}`;
                 } else if (!erroMsg && cpfsExistentes.has(funcionario.cpf)) {
-                    erroMsg = `CPF já cadastrado no sistema: ${funcionario.cpf}`;
+                    erroMsg = `CPF já cadastrado como colaborador ATIVO no sistema: ${funcionario.cpf}`;
                 } else if (!erroMsg && !empresasMap.has(funcionario.empresaNome.toLowerCase())) {
                     erroMsg = `Empresa '${funcionario.empresaNome}' não encontrada.`;
                 }

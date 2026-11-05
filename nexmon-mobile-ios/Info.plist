@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?> <!-- Define a versão 1.0 do XML e a codificação UTF-8 exigida pelo Xcode / iOS -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"> <!-- Declara o DTD oficial de Property List da Apple -->
+<!-- ========================================================================== -->
+<!-- ARQUIVO: nexmon-mobile-ios/Info.plist                                      -->
+<!-- MÓDULO: NEXMON Mobile v1.0 (iPhone / iOS) — Permissões e Privacidade Apple -->
+<!-- ========================================================================== -->
+<plist version="1.0"> <!-- Abre o elemento raiz de configurações do aplicativo iOS -->
+<dict> <!-- Inicia o dicionário principal de chaves do Info.plist -->
+
+    <key>CFBundleDisplayName</key> <!-- Chave que define o nome exibido abaixo do ícone na tela inicial do iPhone -->
+    <string>NEXMON Mobile</string> <!-- Nome visível do aplicativo no iOS -->
+
+    <key>CFBundleIdentifier</key> <!-- Chave que define o identificador único do pacote no ecossistema Apple -->
+    <string>com.nexter.nexmonmobile.ios</string> <!-- Bundle ID oficial do aplicativo NEXMON Mobile para iPhone -->
+
+    <key>CFBundleShortVersionString</key> <!-- Chave que define a versão pública do aplicativo iOS -->
+    <string>1.0.0</string> <!-- Versão inicial planejada conforme Ordem de Desenvolvimento -->
+
+    <key>NSCameraUsageDescription</key> <!-- Chave obrigatória da Apple que explica ao usuário por que o app solicita acesso à câmera -->
+    <string>O NEXMON Mobile utiliza a câmera exclusivamente durante sessões autorizadas por você para transmissão ao vivo ao painel Nexter, exibindo pré-visualização e botão de parada imediata na tela.</string> <!-- Texto transparente exibido no alerta nativo do iOS -->
+
+    <key>NSLocalNetworkUsageDescription</key> <!-- Chave obrigatória do iOS 14+ para permitir comunicação na rede Wi-Fi local (Modo A Offline) -->
+    <string>O NEXMON Mobile utiliza a rede Wi-Fi local para conectar-se diretamente ao computador autorizado no Modo A (Offline), sem depender da internet para transmitir o vídeo.</string> <!-- Explicação transparente de uso da LAN no iPhone -->
+
+    <key>NSBonjourServices</key> <!-- Chave que declara os serviços mDNS/Bonjour usados para descoberta na rede Wi-Fi local -->
+    <array> <!-- Abre a lista de serviços Bonjour autorizados -->
+        <string>_nexmoncam._tcp</string> <!-- Serviço TCP local para descoberta segura entre computador e iPhone -->
+    </array> <!-- Fecha a lista de serviços Bonjour -->
+
+    <key>UIBackgroundModes</key> <!-- Chave de modos de execução: vazia para garantir que a câmera só funcione com o app visível em tela -->
+    <array/> <!-- Impede qualquer execução oculta em segundo plano, respeitando as restrições de privacidade do iOS -->
+
+</dict> <!-- Fecha o dicionário principal do Info.plist -->
+</plist> <!-- Fecha o arquivo Property List -->
+

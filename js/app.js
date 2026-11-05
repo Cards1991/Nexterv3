@@ -17,7 +17,7 @@ const TODAS_SECOES = [
     'ponto-eletronico', 'estoque-epi', 'consumo-epi', 'epi-compras', 'cadastro-epis', 'entrega-epis', 'analise-epi', 'controle-disciplinar',
     'producao-gestao', 'producao-lancamento', 'producao-bonus', 'producao-produtos', 'producao-leitura',
     'dashboard-inicial', 'recrutamento', 'recursos-humanos', 'entrevista-desligamento', 'mbti-matriz',
-    'cadastro-terceirizados', 'iso-indicadores', 'iso-evidencias', 'rhid-config', 'calculo-ferias', 'vigilancia-gestao'
+    'cadastro-terceirizados', 'iso-indicadores', 'iso-evidencias', 'rhid-config', 'calculo-ferias', 'vigilancia-gestao', 'nexmon', 'nexmon-mobile'
 ];
 
 let currentUserPermissions = {};
@@ -27,6 +27,10 @@ window.secaoAtual = null;
 
 // Função showSection
 async function showSection(sectionName) {
+    if ((sectionName === 'nexmon' || sectionName === 'nexmon-mobile') && !currentUserPermissions?.isAdmin) {
+        mostrarMensagem('Acesso restrito exclusivamente ao Administrador Autorizado.', 'error');
+        return;
+    }
     // Aplica visibilidade baseada em papel
     if (typeof window.toggleRoleElements === 'function') {
         window.toggleRoleElements();
@@ -38,6 +42,12 @@ async function showSection(sectionName) {
             switch (secaoAtual) {
                 case 'vigilancia-gestao':
                     if (typeof window.limparVigilanciaGestao === 'function') window.limparVigilanciaGestao();
+                    break;
+                case 'nexmon':
+                    if (typeof window.limparNexmon === 'function') window.limparNexmon();
+                    break;
+                case 'nexmon-mobile':
+                    if (typeof window.limparNexmonMobile === 'function') window.limparNexmonMobile();
                     break;
                 case 'controle-usuario-master':
                     if (typeof limparControleUsuarioMaster === 'function') limparControleUsuarioMaster();
@@ -491,6 +501,12 @@ async function carregarDadosSecao(sectionName) {
                 break;
             case 'cadastro-terceirizados':
                 if (typeof inicializarTerceirizados === 'function') await inicializarTerceirizados();
+                break;
+            case 'nexmon':
+                if (typeof window.inicializarNexmon === 'function') await window.inicializarNexmon();
+                break;
+            case 'nexmon-mobile':
+                if (typeof window.inicializarNexmonMobile === 'function') await window.inicializarNexmonMobile();
                 break;
         }
     } catch (error) {
@@ -1063,6 +1079,7 @@ function inicializarNavegacao() {
 
     currentUserPermissions.secoesPermitidas?.forEach(secao => {
         if (secao === 'nexter-ai') return; // Já tratado acima
+        if ((secao === 'nexmon' || secao === 'nexmon-mobile') && !currentUserPermissions.isAdmin) return; // Exclusivo Admin Autorizado
         const links = navContainer.querySelectorAll(`a[data-target="${secao}"]`);
         links.forEach(link => {
             const navItemDoLink = link.closest('.nav-item');

@@ -1,0 +1,164 @@
+rules_version = '2'; // Define a versão 2 da linguagem de regras de segurança do Cloud Firestore
+service cloud.firestore { // Inicia a declaração do serviço Cloud Firestore
+  match /databases/{database}/documents { // Aplica as regras ao banco de dados padrão do projeto Firebase
+
+    // =========================================================================
+    // FUNÇÕES AUXILIARES DE SEGURANÇA — NEXMON
+    // =========================================================================
+
+    function isAuthenticated() { // Declara função que verifica se a requisição possui autenticação válida
+      return request.auth != null; // Retorna verdadeiro somente se o objeto auth não for nulo
+    } // Fim da função isAuthenticated
+
+    function isNexterAdmin() { // Declara função que verifica se o usuário é Administrador no Nexter
+      return isAuthenticated() && // Exige que o usuário esteja autenticado no Firebase Auth
+        exists(/databases/$(database)/documents/usuarios/$(request.auth.uid)) && // Verifica se o documento do usuário existe na coleção 'usuarios'
+        get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.permissoes.isAdmin == true; // Confirma que a flag 'permissoes.isAdmin' é verdadeira
+    } // Fim da função isNexterAdmin
+
+    function isAuthorizedNexmonAdmin() { // Declara função que valida o Administrador Autorizado do módulo NEXMON
+      return isNexterAdmin() && ( // Exige que seja administrador do Nexter e cumpra a regra de UID autorizado
+        !exists(/databases/$(database)/documents/nexmon_settings/general) || // Permite se o documento de configuração ainda não existir
+        !('authorizedAdminUids' in get(/databases/$(database)/documents/nexmon_settings/general).data) || // Permite se o array authorizedAdminUids ainda não tiver sido definido
+        get(/databases/$(database)/documents/nexmon_settings/general).data.authorizedAdminUids.size() == 0 || // Permite se a lista de UIDs autorizados estiver vazia
+        (request.auth.uid in get(/databases/$(database)/documents/nexmon_settings/general).data.authorizedAdminUids) // Valida se o UID do administrador logado está na lista autorizada
+      ); // Fecha a condição lógica de validação do administrador NEXMON
+    } // Fim da função isAuthorizedNexmonAdmin
+
+    function isEnrolledDeviceAgent(deviceId) { // Declara função que valida se a requisição vem de uma estação Windows vinculada
+      return isAuthenticated() && // Exige autenticação válida no Firebase Auth
+        exists(/databases/$(database)/documents/nexmon_devices/$(deviceId)) && // Verifica se a estação existe na coleção 'nexmon_devices'
+        get(/databases/$(database)/documents/nexmon_devices/$(deviceId)).data.agentAuthUid == request.auth.uid && // Confirma que o UID pertence exclusivamente a esta estação
+        get(/databases/$(database)/documents/nexmon_devices/$(deviceId)).data.enrollmentStatus == 'enrolled' && // Exige que a estação esteja regularmente vinculada
+        get(/databases/$(database)/documents/nexmon_devices/$(deviceId)).data.status != 'blocked'; // Garante que a estação não esteja bloqueada pelo administrador
+    } // Fim da função isEnrolledDeviceAgent
+
+    function isEnrolledMobileDevice(deviceId) { // Declara função que valida dispositivos móveis vinculados
+      return isAuthenticated() && // Exige autenticação válida
+        exists(/databases/$(database)/documents/nexmon_mobile_devices/$(deviceId)) && // Verifica cadastro do dispositivo móvel
+        get(/databases/$(database)/documents/nexmon_mobile_devices/$(deviceId)).data.deviceAuthUid == request.auth.uid && // Confirma titularidade do UID do dispositivo
+        get(/databases/$(database)/documents/nexmon_mobile_devices/$(deviceId)).data.enrollmentStatus == 'enrolled' && // Confirma vínculo ativo
+        get(/databases/$(database)/documents/nexmon_mobile_devices/$(deviceId)).data.status != 'blocked'; // Confirma que não está bloqueado
+    } // Fim da função isEnrolledMobileDevice
+
+    // =========================================================================
+    // COLEÇÕES ISOLADAS DO NEXMON (MONITORAMENTO E AUDITORIA DE TECLADO)
+    // =========================================================================
+
+    match /nexmon_devices/{deviceId} { // Regra para a coleção de computadores monitorados
+      allow get: if isAuthorizedNexmonAdmin() || ( // Permite leitura individual ao Administrador Autorizado ou à própria estação
+        isAuthenticated() && resource != null && ( // Verifica se está autenticado e o documento existe
+          resource.data.agentAuthUid == request.auth.uid || // Permite se o UID for o do próprio agente da estação
+          resource.data.enrollmentStatus == 'pending' // Permite leitura inicial durante o vínculo pendente
+        ) // Fecha condição do agente
+      ); // Fecha regra allow get
+      allow list: if isAuthorizedNexmonAdmin(); // Permite listagem de todas as estações somente ao Administrador Autorizado
+      allow create, delete: if isAuthorizedNexmonAdmin(); // Permite criar ou excluir estações somente ao Administrador Autorizado
+
+      allow update: if isAuthorizedNexmonAdmin() || ( // Permite atualização pelo Administrador Autorizado ou pelo agente da própria estação
+        isAuthenticated() && // Exige autenticação
+        resource.data.status != 'blocked' && // Impede atualização se a estação estiver bloqueada
+        resource.data.enrollmentStatus != 'revoked' && // Impede atualização se a credencial tiver sido revogada
+        ( // Inicia bloco de condições de atualização pelo agente
+          ( // Caso 1: Primeiro vínculo (Enrollment) da estação Windows
+            resource.data.enrollmentStatus == 'pending' && // Estação estava aguardando primeiro vínculo
+            request.resource.data.agentAuthUid == request.auth.uid && // Agente grava seu próprio UID
+            request.resource.data.enrollmentTokenHash == resource.data.enrollmentTokenHash && // Valida o hash do token de instalação
+            request.resource.data.enrollmentStatus == 'enrolled' // Atualiza status de vínculo para 'enrolled'
+          ) || // Ou
+          ( // Caso 2: Atualização periódica de status e contadores agregados de atividade
+            resource.data.enrollmentStatus == 'enrolled' && // Estação já vinculada
+            resource.data.agentAuthUid == request.auth.uid && // Requisição vem do UID da própria estação
+            request.resource.data.agentAuthUid == resource.data.agentAuthUid && // Impede troca de UID
+            request.resource.data.enrollmentStatus == 'enrolled' && // Mantém status vinculado
+            request.resource.data.deviceId == deviceId // Garante integridade do identificador único da estação
+          ) // Fim do Caso 2
+        ) // Fim do bloco de condições do agente
+      ); // Fecha regra allow update
+    } // Fim do match /nexmon_devices/{deviceId}
+
+    // Coleção de Auditoria de Atividade de Teclado (Métricas Agregadas LGPD): nexmon_keyboard_audit/{auditId}
+    match /nexmon_keyboard_audit/{auditId} { // Define regras de segurança para os registros de auditoria de atividade de teclado
+      allow read: if isAuthorizedNexmonAdmin(); // Somente o Administrador Autorizado pode consultar os registros de produtividade
+      allow create: if isAuthorizedNexmonAdmin() || ( // Permite criação pelo Administrador ou pelo Agente da estação autenticada
+        request.resource.data.keys().hasAll([ // Exige que o documento contenha todos os campos obrigatórios da O.D.
+          'deviceId', 'hostname', 'windowsUser', 'corporateApp', // Identificação da estação, usuário e aplicativo corporativo
+          'keyPressCount', 'typingFrequencyPerMin', // Quantidade agregada de teclas pressionadas e frequência por minuto
+          'activeSeconds', 'idleSeconds', // Horários/tempos de atividade e inatividade
+          'periodStart', 'periodEnd', 'timestamp' // Janela de tempo do registro e carimbo de data/hora
+        ]) && // Além dos campos obrigatórios, valida os tipos e limites de segurança:
+        request.resource.data.keyPressCount is number && // Garante que a quantidade de teclas é estritamente um número inteiro/numérico (nunca texto digitado)
+        request.resource.data.keyPressCount >= 0 && // Impede valores negativos na contagem de teclas
+        request.resource.data.typingFrequencyPerMin is number && // Garante que a frequência de digitação é estritamente numérica (nunca conteúdo)
+        request.resource.data.activeSeconds is number && // Garante que o tempo ativo é numérico
+        request.resource.data.idleSeconds is number && // Garante que o tempo inativo é numérico
+        !('typedContent' in request.resource.data) && // Bloqueia explicitamente qualquer campo de conteúdo digitado
+        !('rawKeys' in request.resource.data) && // Bloqueia explicitamente qualquer lista de teclas brutas
+        isEnrolledDeviceAgent(request.resource.data.deviceId) // Confirma que o envio parte de uma estação vinculada e autorizada
+      ); // Fecha regra allow create
+      allow update: if false; // Registros de auditoria de atividade de teclado são imutáveis após gravados
+      allow delete: if isAuthorizedNexmonAdmin(); // Somente o Administrador Autorizado pode remover registros antigos
+    } // Fim do match /nexmon_keyboard_audit/{auditId}
+
+    match /nexmon_activity/{eventId} { // Regras para histórico de atividade e comunicação da estação
+      allow read: if isAuthorizedNexmonAdmin(); // Leitura exclusiva do Administrador Autorizado
+      allow create: if isAuthorizedNexmonAdmin() || ( // Criação pelo Administrador ou pela estação vinculada
+        request.resource.data.keys().hasAll(['deviceId', 'eventType', 'timestamp', 'metadata']) && // Valida campos obrigatórios
+        isEnrolledDeviceAgent(request.resource.data.deviceId) // Valida credencial da estação
+      ); // Fecha allow create
+      allow update: if false; // Impede edição de eventos históricos
+      allow delete: if isAuthorizedNexmonAdmin(); // Exclusão restrita ao Administrador Autorizado
+    } // Fim do match /nexmon_activity/{eventId}
+
+    match /nexmon_app_usage/{eventId} { // Regras para histórico de aplicativo corporativo em utilização
+      allow read: if isAuthorizedNexmonAdmin(); // Leitura exclusiva do Administrador Autorizado
+      allow create: if isAuthorizedNexmonAdmin() || ( // Criação pelo Administrador ou estação vinculada
+        request.resource.data.keys().hasAll(['deviceId', 'applicationName', 'startedAt', 'endedAt', 'durationSeconds']) && // Valida campos
+        request.resource.data.durationSeconds is number && // Garante duração numérica
+        request.resource.data.durationSeconds >= 0 && // Garante duração não-negativa
+        isEnrolledDeviceAgent(request.resource.data.deviceId) // Valida estação
+      ); // Fecha allow create
+      allow update: if false; // Impede alteração
+      allow delete: if isAuthorizedNexmonAdmin(); // Exclusão restrita ao Administrador Autorizado
+    } // Fim do match /nexmon_app_usage/{eventId}
+
+    match /nexmon_audit/{eventId} { // Regras para trilha de auditoria administrativa
+      allow read: if isAuthorizedNexmonAdmin(); // Leitura exclusiva do Administrador Autorizado
+      allow create: if isAuthorizedNexmonAdmin() && // Criação exclusiva pelo Administrador Autorizado
+        request.resource.data.administratorUid == request.auth.uid && // Confirma UID do autor da ação
+        request.resource.data.keys().hasAll(['administratorUid', 'action', 'deviceId', 'timestamp', 'metadata']); // Exige campos padrão
+      allow update, delete: if false; // Trilha de auditoria é 100% imutável
+    } // Fim do match /nexmon_audit/{eventId}
+
+    match /nexmon_settings/{docId} { // Regras para configurações e políticas do NEXMON
+      allow get: if isAuthorizedNexmonAdmin() || isAuthenticated(); // Leitura de parâmetros permitida às estações autenticadas
+      allow list, create, update, delete: if isAuthorizedNexmonAdmin(); // Escrita exclusiva do Administrador Autorizado
+    } // Fim do match /nexmon_settings/{docId}
+
+    match /nexmon_mobile_devices/{deviceId} { // Regras de dispositivos móveis vinculados
+      allow get: if isAuthorizedNexmonAdmin() || (isAuthenticated() && resource != null && (resource.data.deviceAuthUid == request.auth.uid || resource.data.enrollmentStatus == 'pending')); // Leitura restrita
+      allow list, create, delete: if isAuthorizedNexmonAdmin(); // Gestão exclusiva do Admin
+      allow update: if isAuthorizedNexmonAdmin() || (isAuthenticated() && resource.data.status != 'blocked' && resource.data.enrollmentStatus != 'revoked'); // Atualização controlada
+    } // Fim do match /nexmon_mobile_devices/{deviceId}
+
+    match /nexmon_mobile_sessions/{sessionId} { // Regras de sessões móveis
+      allow read, update, delete: if isAuthorizedNexmonAdmin() || (isAuthenticated() && resource != null && isEnrolledMobileDevice(resource.data.deviceId)); // Acesso restrito
+      allow create: if isAuthorizedNexmonAdmin(); // Criação exclusiva do Admin
+    } // Fim do match /nexmon_mobile_sessions/{sessionId}
+
+    // =========================================================================
+    // DEMAIS COLEÇÕES DO SISTEMA NEXTER (ISOLAMENTO GARANTIDO)
+    // =========================================================================
+    match /{collection}/{document=**} { // Regra geral para as demais coleções do ERP Nexter
+      allow read, write: if collection != 'nexmon_devices' && // Protege coleção nexmon_devices
+                            collection != 'nexmon_keyboard_audit' && // Protege coleção nexmon_keyboard_audit
+                            collection != 'nexmon_activity' && // Protege coleção nexmon_activity
+                            collection != 'nexmon_app_usage' && // Protege coleção nexmon_app_usage
+                            collection != 'nexmon_audit' && // Protege coleção nexmon_audit
+                            collection != 'nexmon_settings' && // Protege coleção nexmon_settings
+                            collection != 'nexmon_mobile_devices' && // Protege coleção nexmon_mobile_devices
+                            collection != 'nexmon_mobile_sessions' && // Protege coleção nexmon_mobile_sessions
+                            isAuthenticated(); // Exige usuário autenticado no Nexter
+    } // Fim do match geral
+  } // Fim do match /databases/{database}/documents
+} // Fim do service cloud.firestore
