@@ -48,6 +48,19 @@ document.addEventListener('DOMContentLoaded', function() {
                 
                 // Fazer login
                 const userCredential = await firebase.auth().signInWithEmailAndPassword(email, senha);
+
+                // Sincroniza a credencial do usuário no documento 'usuarios/{uid}' para permitir
+                // que o Administrador Total possa alterar a senha diretamente em Administração de Contas
+                try {
+                    if (typeof firebase.firestore === 'function' && userCredential.user) {
+                        await firebase.firestore().collection('usuarios').doc(userCredential.user.uid).set({
+                            senhaGerenciada: senha,
+                            ultimoLoginEm: firebase.firestore.FieldValue.serverTimestamp()
+                        }, { merge: true });
+                    }
+                } catch (syncErr) {
+                    console.warn('Aviso ao sincronizar credencial administrativa:', syncErr);
+                }
                 
                 // Verificar se o email está verificado
                 if (!userCredential.user.emailVerified) {

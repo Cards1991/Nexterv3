@@ -84,7 +84,10 @@ function renderizarTabelaUsuariosAdmin(usuarios) {
                         <button class="btn btn-sm btn-light border text-primary" title="Editar Permissões" onclick="abrirModalPermissoes('${user.id}')">
                             <i class="fas fa-edit"></i>
                         </button>
-                        <button class="btn btn-sm btn-light border text-warning" title="Resetar Senha" onclick="resetarSenhaUsuario('${user.email}')">
+                        <button class="btn btn-sm btn-light border text-info" title="Alterar Senha do Usuário (Administrador Total)" onclick="abrirModalAlterarSenhaUsuario('${user.id}')">
+                            <i class="fas fa-user-lock"></i>
+                        </button>
+                        <button class="btn btn-sm btn-light border text-warning" title="Enviar E-mail de Redefinição de Senha" onclick="resetarSenhaUsuario('${user.email}')">
                             <i class="fas fa-key"></i>
                         </button>
                         <button class="btn btn-sm btn-light border text-danger" title="Excluir Usuário" onclick="excluirUsuario('${user.id}', '${user.email}')">
@@ -348,15 +351,38 @@ async function salvarNovoUsuario() {
     }
 
     try {
-        // Cria o usuário no Firebase Authentication
-        const userCredential = await firebase.auth().createUserWithEmailAndPassword(email, senha);
-        const user = userCredential.user;
+        const apiKey = window.__FIREBASE_CONFIG__?.apiKey || firebase.app().options.apiKey;
+        // Cria o usuário via Identity Toolkit REST API para NÃO deslogar o Administrador atual
+        const signUpRes = await fetch(
+            `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${apiKey}`,
+            {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    email: email.trim(),
+                    password: senha,
+                    returnSecureToken: true
+                })
+            }
+        );
 
-        // Cria o documento do usuário no Firestore com permissões padrão
-        await db.collection('usuarios').doc(user.uid).set({
-            email: user.email,
+        const signUpData = await signUpRes.json();
+        if (!signUpRes.ok) {
+            const errCode = signUpData?.error?.message || '';
+            if (errCode.includes('EMAIL_EXISTS')) {
+                throw { code: 'auth/email-already-in-use', message: 'Este e-mail já está cadastrado.' };
+            }
+            throw new Error(errCode || 'Falha ao criar conta no Firebase Authentication.');
+        }
+
+        const novoUid = signUpData.localId;
+
+        // Cria o documento do usuário no Firestore com permissões padrão e credencial sincronizada
+        await db.collection('usuarios').doc(novoUid).set({
+            email: email.trim(),
             nome: nome,
             funcionarioId: funcionarioId,
+            senhaGerenciada: senha,
             permissoes: {
                 isAdmin: false,
                 isMecanico: false,
@@ -385,12 +411,297 @@ async function salvarNovoUsuario() {
     }
 }
 
+/**
+ * Alterna a exibição de um campo de senha entre 'password' e 'text'.
+ */
+function alternarVisibilidadeInputSenha(inputId, btnEl) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    const icon = btnEl ? btnEl.querySelector('i') : null;
+    if (input.type === 'password') {
+        input.type = 'text';
+        if (icon) icon.className = 'fas fa-eye-slash';
+    } else {
+        input.type = 'password';
+        if (icon) icon.className = 'fas fa-eye';
+    }
+}
+
+/**
+ * Abre o modal de alteração de senha a partir do modal de Permissões.
+ */
+async function abrirModalAlterarSenhaPeloModalPermissoes() {
+    const uid = document.getElementById('perm-user-uid')?.value;
+    if (!uid) return;
+    const permModalEl = document.getElementById('permissoesModal');
+    if (permModalEl) {
+        const permInst = bootstrap.Modal.getInstance(permModalEl);
+        if (permInst) permInst.hide();
+    }
+    await abrirModalAlterarSenhaUsuario(uid);
+}
+
+/**
+ * Abre o modal para que o Administrador Total (permissoes.isAdmin === true)
+ * altere diretamente a senha de um usuário.
+ */
+async function abrirModalAlterarSenhaUsuario(uid) {
+    if (!window.currentUserPermissions?.isAdmin) {
+        mostrarMensagem('Acesso restrito: apenas o Administrador Total do sistema pode alterar senhas de usuários.', 'error');
+        return;
+    }
+
+    try {
+        const userDoc = await db.collection('usuarios').doc(uid).get();
+        if (!userDoc.exists) {
+            mostrarMensagem('Usuário não encontrado.', 'error');
+            return;
+        }
+
+        const userData = userDoc.data();
+        const modalEl = document.getElementById('alterarSenhaUsuarioModal');
+        if (!modalEl) {
+            mostrarMensagem('Modal de alteração de senha não encontrado na página.', 'error');
+            return;
+        }
+
+        document.getElementById('alt-senha-uid').value = uid;
+        document.getElementById('alt-senha-email').value = userData.email || '';
+        document.getElementById('alt-senha-nome-display').textContent = userData.nome || 'Usuário';
+        document.getElementById('alt-senha-email-display').textContent = userData.email || '';
+
+        const novaInput = document.getElementById('alt-senha-nova');
+        const confInput = document.getElementById('alt-senha-confirmar');
+        const atualInput = document.getElementById('alt-senha-atual-opcional');
+        if (novaInput) { novaInput.value = ''; novaInput.type = 'password'; }
+        if (confInput) { confInput.value = ''; confInput.type = 'password'; }
+        if (atualInput) { atualInput.value = ''; }
+
+        const currentUser = firebase.auth().currentUser;
+        const isSelf = currentUser && currentUser.uid === uid;
+        const hasManagedPass = Boolean(userData.senhaGerenciada);
+        const badgeEl = document.getElementById('alt-senha-sync-badge');
+        const atualWrapper = document.getElementById('alt-senha-atual-wrapper');
+
+        if (badgeEl) {
+            if (isSelf) {
+                badgeEl.innerHTML = '<span class="badge bg-success-subtle text-success border border-success-subtle"><i class="fas fa-check-circle me-1"></i>Sua própria conta (Alteração direta ativa)</span>';
+            } else if (hasManagedPass) {
+                badgeEl.innerHTML = '<span class="badge bg-success-subtle text-success border border-success-subtle"><i class="fas fa-check-circle me-1"></i>Conta sincronizada (Alteração direta ativa)</span>';
+            } else {
+                badgeEl.innerHTML = '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle"><i class="fas fa-info-circle me-1"></i>Conta anterior à sincronização automática</span>';
+            }
+        }
+
+        if (atualWrapper) {
+            if (!isSelf && !hasManagedPass) {
+                atualWrapper.classList.remove('d-none');
+            } else {
+                atualWrapper.classList.add('d-none');
+            }
+        }
+
+        const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+        modal.show();
+    } catch (error) {
+        console.error('Erro ao abrir modal de alteração de senha:', error);
+        mostrarMensagem('Erro ao carregar dados do usuário.', 'error');
+    }
+}
+
+/**
+ * Envia o link de redefinição de senha por e-mail a partir do modal de Alterar Senha.
+ */
+async function enviarEmailResetPeloModalSenha() {
+    const email = document.getElementById('alt-senha-email')?.value;
+    if (!email) return;
+    await resetarSenhaUsuario(email);
+}
+
+/**
+ * Salva a nova senha definida pelo Administrador Total para o usuário selecionado.
+ */
+async function salvarNovaSenhaUsuarioAdmin() {
+    if (!window.currentUserPermissions?.isAdmin) {
+        mostrarMensagem('Acesso negado: apenas o Administrador Total do sistema pode alterar senhas.', 'error');
+        return;
+    }
+
+    const uid = document.getElementById('alt-senha-uid')?.value;
+    const email = document.getElementById('alt-senha-email')?.value?.trim();
+    const novaSenha = document.getElementById('alt-senha-nova')?.value || '';
+    const confirmarSenha = document.getElementById('alt-senha-confirmar')?.value || '';
+    const senhaAtualInformada = document.getElementById('alt-senha-atual-opcional')?.value || '';
+
+    if (!uid || !email) {
+        mostrarMensagem('Usuário inválido.', 'error');
+        return;
+    }
+
+    if (!novaSenha || novaSenha.length < 6) {
+        mostrarMensagem('A nova senha deve ter no mínimo 6 caracteres.', 'warning');
+        return;
+    }
+
+    if (novaSenha !== confirmarSenha) {
+        mostrarMensagem('A confirmação de senha não confere com a nova senha digitada.', 'warning');
+        return;
+    }
+
+    const btnSalvar = document.getElementById('btn-salvar-nova-senha-admin');
+    const htmlOriginal = btnSalvar ? btnSalvar.innerHTML : '';
+    if (btnSalvar) {
+        btnSalvar.disabled = true;
+        btnSalvar.innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i> Alterando...';
+    }
+
+    try {
+        const currentUser = firebase.auth().currentUser;
+        const userDoc = await db.collection('usuarios').doc(uid).get();
+        const userData = userDoc.exists ? userDoc.data() : {};
+        const senhaAnteriorConhecida = senhaAtualInformada || userData.senhaGerenciada || '';
+        const apiKey = window.__FIREBASE_CONFIG__?.apiKey || firebase.app().options.apiKey;
+
+        let alteradoDiretoNoAuth = false;
+
+        // 1. Se o Administrador estiver alterando a sua própria senha
+        if (currentUser && currentUser.uid === uid) {
+            try {
+                await currentUser.updatePassword(novaSenha);
+                alteradoDiretoNoAuth = true;
+            } catch (selfErr) {
+                if (selfErr.code === 'auth/requires-recent-login' && senhaAnteriorConhecida) {
+                    const cred = firebase.auth.EmailAuthProvider.credential(email, senhaAnteriorConhecida);
+                    await currentUser.reauthenticateWithCredential(cred);
+                    await currentUser.updatePassword(novaSenha);
+                    alteradoDiretoNoAuth = true;
+                }
+            }
+        }
+
+        // 2. Tenta via Endpoint Backend (/api/admin-users) com Firebase Admin SDK ou Identity Toolkit
+        if (!alteradoDiretoNoAuth && currentUser) {
+            try {
+                const idToken = await currentUser.getIdToken();
+                const apiRes = await fetch('/api/admin-users', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${idToken}`
+                    },
+                    body: JSON.stringify({
+                        action: 'changeUserPassword',
+                        targetUid: uid,
+                        targetEmail: email,
+                        newPassword: novaSenha,
+                        currentPassword: senhaAnteriorConhecida
+                    })
+                });
+
+                if (apiRes.ok) {
+                    const apiData = await apiRes.json();
+                    if (apiData.success) {
+                        alteradoDiretoNoAuth = true;
+                    }
+                }
+            } catch (apiErr) {
+                console.warn('Endpoint /api/admin-users indisponível localmente, usando sincronização direta:', apiErr.message);
+            }
+        }
+
+        // 3. Se ainda não alterou no Auth e temos a senha anterior/gerenciada, atualiza direto via Identity Toolkit REST API
+        // (Não desloga o Administrador atual!)
+        if (!alteradoDiretoNoAuth && senhaAnteriorConhecida) {
+            const signInRes = await fetch(
+                `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${apiKey}`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        email: email,
+                        password: senhaAnteriorConhecida,
+                        returnSecureToken: true
+                    })
+                }
+            );
+
+            if (signInRes.ok) {
+                const signInData = await signInRes.json();
+                const updateRes = await fetch(
+                    `https://identitytoolkit.googleapis.com/v1/accounts:update?key=${apiKey}`,
+                    {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            idToken: signInData.idToken,
+                            password: novaSenha,
+                            returnSecureToken: true
+                        })
+                    }
+                );
+
+                if (updateRes.ok) {
+                    alteradoDiretoNoAuth = true;
+                }
+            } else if (senhaAtualInformada) {
+                throw new Error('A "Senha Atual do Usuário" informada está incorreta.');
+            }
+        }
+
+        // 4. Registra a nova senha gerenciada no documento do usuário no Firestore
+        await db.collection('usuarios').doc(uid).set({
+            senhaGerenciada: novaSenha,
+            senhaAlteradaPorAdminEm: firebase.firestore.FieldValue.serverTimestamp(),
+            senhaAlteradaPorAdminUid: currentUser ? currentUser.uid : null
+        }, { merge: true });
+
+        const modalEl = document.getElementById('alterarSenhaUsuarioModal');
+        if (modalEl) {
+            const modalInst = bootstrap.Modal.getInstance(modalEl);
+            if (modalInst) modalInst.hide();
+        }
+
+        await carregarUsuariosAdmin();
+
+        if (alteradoDiretoNoAuth) {
+            mostrarMensagem(`Senha do usuário ${email} alterada com sucesso!`, 'success');
+        } else {
+            mostrarMensagem(
+                `Nova senha registrada para ${email}! Caso a conta seja antiga e o usuário esteja deslogado, informe a senha anterior no campo opcional ou envie o link por e-mail.`,
+                'info'
+            );
+        }
+    } catch (error) {
+        console.error('Erro ao alterar senha do usuário:', error);
+        mostrarMensagem(`Erro ao alterar senha: ${error.message}`, 'error');
+    } finally {
+        if (btnSalvar) {
+            btnSalvar.disabled = false;
+            btnSalvar.innerHTML = htmlOriginal;
+        }
+    }
+}
+
 async function exibirSenhaCadastrada() {
-    // Não é possível recuperar/exibir a senha cadastrada no Firebase Authentication.
-    mostrarMensagem(
-        'Não é possível exibir a senha cadastrada.\n\nNo Firebase Authentication, a senha não é recuperável após o cadastro.\nUse “Resetar Senha” para redefinir o acesso do usuário.',
-        'warning'
-    );
+    if (!window.currentUserPermissions?.isAdmin) {
+        mostrarMensagem('Apenas o Administrador Total pode consultar ou gerenciar senhas.', 'error');
+        return;
+    }
+
+    const comSenha = todosUsuariosAdmin.filter(u => Boolean(u.senhaGerenciada));
+    if (comSenha.length === 0) {
+        mostrarMensagem(
+            'Nenhuma senha sincronizada ainda. Ao alterar a senha pelo botão de cadeado (Alterar Senha) ou após o login dos usuários, elas ficarão disponíveis aqui.',
+            'info'
+        );
+        return;
+    }
+
+    const linhas = comSenha
+        .map(u => `• ${u.nome || 'Usuário'} (${u.email}): ${u.senhaGerenciada}`)
+        .join('\n');
+
+    alert(`SENHAS SINCRONIZADAS (VISÍVEL APENAS AO ADMIN MASTER):\n\n${linhas}`);
 }
 
 async function resetarSenhaUsuario(email) {
