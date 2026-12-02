@@ -1,26 +1,36 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const sessionFile = path.join(__dirname, '..', '.rhid_session.json');
+const sessionFiles = [
+    path.join(os.tmpdir(), '.rhid_session.json'),
+    path.join(__dirname, '..', '.rhid_session.json')
+];
+const TOKEN_TTL_MS = 4 * 60 * 60 * 1000; // 4 horas (JWT do RHiD dura 12h)
 
 const getStoredToken = () => {
-    try {
-        if (fs.existsSync(sessionFile)) {
-            const data = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
-            if (data.token && data.expiresAt > Date.now()) {
-                return data.token;
+    for (const file of sessionFiles) {
+        try {
+            if (fs.existsSync(file)) {
+                const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+                if (data.token && data.expiresAt > Date.now()) {
+                    return data.token;
+                }
             }
-        }
-    } catch (e) {}
+        } catch (e) {}
+    }
     return null;
 };
 
 const saveStoredToken = (token) => {
-    try {
-        fs.writeFileSync(sessionFile, JSON.stringify({
-            token,
-            expiresAt: Date.now() + 60 * 60 * 1000
-        }), 'utf8');
-    } catch (e) {}
+    const payload = JSON.stringify({
+        token,
+        expiresAt: Date.now() + TOKEN_TTL_MS
+    });
+    for (const file of sessionFiles) {
+        try {
+            fs.writeFileSync(file, payload, 'utf8');
+        } catch (e) {}
+    }
 };
 
 let cachedRhidToken = null;
@@ -92,43 +102,70 @@ module.exports = async function handler(req, res) {
                 }
             }
 
+            const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
             const doLogin = async (payload) => {
                 const response = await fetch(`${RHID_API_BASE}/login`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
                     body: JSON.stringify(payload)
                 });
                 const text = await response.text();
                 return { ok: response.ok, status: response.status, text };
             };
 
-            const primaryPayload = {
-                email: RHID_EMAIL,
-                password: RHID_PASSWORD,
-                ...(RHID_DOMAIN ? { domain: RHID_DOMAIN } : {}),
-                ...(RHID_SYSTEM ? { system: RHID_SYSTEM } : {})
+            const isTransientError = (res) => {
+                if (!res || res.ok) return false;
+                if ([502, 503, 504].includes(res.status)) return true;
+                if (res.status === 500 && res.text && res.text.includes('Failed to communicate with URL of RHiD')) return true;
+                return false;
             };
 
-            let loginRes = await doLogin(primaryPayload);
+            let useDomain = Boolean(RHID_DOMAIN);
+            let loginRes = null;
+            const MAX_ATTEMPTS = 5;
 
-            // Se o domínio configurado retornar NoTenant (ex.: domínio renomeado na Control iD),
-            // tenta autenticar automaticamente sem o campo domain para usar o tenant vinculado ao e-mail
-            if (!loginRes.ok && RHID_DOMAIN && (loginRes.status === 500 || loginRes.text.includes('NoTenant'))) {
-                console.warn(`[RHID API] Domínio '${RHID_DOMAIN}' falhou (HTTP ${loginRes.status}). Tentando login automático sem domain...`);
-                const fallbackRes = await doLogin({
-                    email: RHID_EMAIL,
-                    password: RHID_PASSWORD
-                });
-                if (fallbackRes.ok) {
-                    loginRes = fallbackRes;
+            for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+                const payload = useDomain
+                    ? {
+                        email: RHID_EMAIL,
+                        password: RHID_PASSWORD,
+                        domain: RHID_DOMAIN,
+                        ...(RHID_SYSTEM ? { system: RHID_SYSTEM } : {})
+                    }
+                    : {
+                        email: RHID_EMAIL,
+                        password: RHID_PASSWORD
+                    };
+
+                loginRes = await doLogin(payload);
+
+                if (loginRes.ok) break;
+
+                // Se o domínio configurado retornar NoTenant (ex.: domínio renomeado na Control iD),
+                // remove o domain e tenta imediatamente sem ele
+                if (useDomain && loginRes.text && loginRes.text.includes('NoTenant')) {
+                    console.warn(`[RHID API] Domínio '${RHID_DOMAIN}' retornou NoTenant. Alternando para login automático sem domain...`);
+                    useDomain = false;
+                    continue;
                 }
+
+                // Se for erro transitório de servidor da Control iD (503/502/504 ou falha interna de comunicação), faz retry
+                if (isTransientError(loginRes) && attempt < MAX_ATTEMPTS) {
+                    const waitMs = 400 * attempt;
+                    console.warn(`[RHID API] Instabilidade na Control iD (HTTP ${loginRes.status}) na tentativa ${attempt}/${MAX_ATTEMPTS}. Aguardando ${waitMs}ms...`);
+                    await sleep(waitMs);
+                    continue;
+                }
+
+                break;
             }
 
             if (!loginRes.ok) {
-                // Se der 429 e tivermos um token armazenado, tenta reutilizá-lo
+                // Se der 429 ou 503 e tivermos um token armazenado, tenta reutilizá-lo
                 const fallbackToken = getStoredToken() || cachedRhidToken;
-                if (fallbackToken && loginRes.status === 429) {
-                    console.warn('[RHID API] Usando token em cache após 429 do login.');
+                if (fallbackToken && (loginRes.status === 429 || loginRes.status === 503)) {
+                    console.warn(`[RHID API] Usando token em cache após HTTP ${loginRes.status} do login.`);
                     return fallbackToken;
                 }
                 throw new Error(`Falha no login (HTTP ${loginRes.status}): ${loginRes.text}`);
@@ -146,7 +183,7 @@ module.exports = async function handler(req, res) {
             }
 
             cachedRhidToken = loginData.accessToken;
-            tokenExpiresAt = Date.now() + 60 * 60 * 1000;
+            tokenExpiresAt = Date.now() + TOKEN_TTL_MS;
             saveStoredToken(cachedRhidToken);
             return cachedRhidToken;
         };
