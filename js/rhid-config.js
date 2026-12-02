@@ -47,7 +47,8 @@ async function testarConexaoRhid() {
                 mostrarMensagem('Conexão com RHiD bem sucedida!', 'success');
             }
         } else {
-            throw new Error(data.message || data.error || 'Erro desconhecido ao conectar no RHiD.');
+            const detalhe = data.details ? ` (${data.details})` : '';
+            throw new Error((data.message || data.error || 'Erro desconhecido ao conectar no RHiD.') + detalhe);
         }
 
     } catch (error) {

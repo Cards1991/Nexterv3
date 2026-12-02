@@ -64,10 +64,10 @@ module.exports = async function handler(req, res) {
     }
 
     // Lê os Secrets do ambiente Vercel (ou arquivo .env local)
-    const RHID_EMAIL = process.env.RHID_EMAIL;
+    const RHID_EMAIL = (process.env.RHID_EMAIL || '').trim();
     const RHID_PASSWORD = process.env.RHID_PASSWORD;
-    const RHID_DOMAIN = process.env.RHID_DOMAIN || 'crival';
-    const RHID_SYSTEM = process.env.RHID_SYSTEM || 'rhid';
+    const RHID_DOMAIN = (process.env.RHID_DOMAIN || '').trim();
+    const RHID_SYSTEM = (process.env.RHID_SYSTEM || 'rhid').trim();
 
     if (!RHID_EMAIL || !RHID_PASSWORD) {
         return res.status(500).json({ 
@@ -92,29 +92,55 @@ module.exports = async function handler(req, res) {
                 }
             }
 
-            const loginRes = await fetch(`${RHID_API_BASE}/login`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
+            const doLogin = async (payload) => {
+                const response = await fetch(`${RHID_API_BASE}/login`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const text = await response.text();
+                return { ok: response.ok, status: response.status, text };
+            };
+
+            const primaryPayload = {
+                email: RHID_EMAIL,
+                password: RHID_PASSWORD,
+                ...(RHID_DOMAIN ? { domain: RHID_DOMAIN } : {}),
+                ...(RHID_SYSTEM ? { system: RHID_SYSTEM } : {})
+            };
+
+            let loginRes = await doLogin(primaryPayload);
+
+            // Se o domínio configurado retornar NoTenant (ex.: domínio renomeado na Control iD),
+            // tenta autenticar automaticamente sem o campo domain para usar o tenant vinculado ao e-mail
+            if (!loginRes.ok && RHID_DOMAIN && (loginRes.status === 500 || loginRes.text.includes('NoTenant'))) {
+                console.warn(`[RHID API] Domínio '${RHID_DOMAIN}' falhou (HTTP ${loginRes.status}). Tentando login automático sem domain...`);
+                const fallbackRes = await doLogin({
                     email: RHID_EMAIL,
-                    password: RHID_PASSWORD,
-                    domain: RHID_DOMAIN,
-                    system: RHID_SYSTEM
-                })
-            });
+                    password: RHID_PASSWORD
+                });
+                if (fallbackRes.ok) {
+                    loginRes = fallbackRes;
+                }
+            }
 
             if (!loginRes.ok) {
-                const errText = await loginRes.text();
                 // Se der 429 e tivermos um token armazenado, tenta reutilizá-lo
                 const fallbackToken = getStoredToken() || cachedRhidToken;
                 if (fallbackToken && loginRes.status === 429) {
                     console.warn('[RHID API] Usando token em cache após 429 do login.');
                     return fallbackToken;
                 }
-                throw new Error(`Falha no login (HTTP ${loginRes.status}): ${errText}`);
+                throw new Error(`Falha no login (HTTP ${loginRes.status}): ${loginRes.text}`);
             }
 
-            const loginData = await loginRes.json();
+            let loginData;
+            try {
+                loginData = JSON.parse(loginRes.text);
+            } catch (e) {
+                throw new Error(`Resposta inválida da API de login: ${loginRes.text.slice(0, 200)}`);
+            }
+
             if (!loginData.accessToken) {
                 throw new Error('Token não retornado pela API.');
             }

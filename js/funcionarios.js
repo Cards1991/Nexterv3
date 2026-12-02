@@ -2675,10 +2675,13 @@ async function exportarFuncionariosSimplesExcel() {
 
     try {
         const dadosExportacao = funcionarios.map(f => {
+            const statusUpper = String(f.status || 'Ativo').trim().toUpperCase();
+            const statusFormatado = (statusUpper === 'INATIVO' || statusUpper === 'DEMITIDO' || statusUpper === 'DESLIGADO') ? 'Inativo' : 'Ativo';
             return {
                 "CPF": f.cpf || '',
                 "Nome": f.nome || '',
-                "Salário": f.salario || 0
+                "Salário": f.salario || 0,
+                "Status": statusFormatado
             };
         });
 
