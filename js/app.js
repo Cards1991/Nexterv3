@@ -1540,3 +1540,40 @@ document.addEventListener('viewsLoaded', () => {
         window.renderizarMenuEscopoIso();
     }
 });
+
+
+// Função global auxiliar para abertura de janela de impressão (disponível para todos os módulos)
+if (typeof window.openPrintWindow !== 'function') {
+    window.openPrintWindow = function openPrintWindow(content, options = {}) {
+        const { autoPrint = true, name = '_blank', specs = 'width=900,height=700', title = '' } = options;
+        const printWindow = window.open('', name, specs);
+        if (!printWindow) {
+            if (typeof mostrarMensagem === 'function') {
+                mostrarMensagem('Pop-up bloqueado pelo navegador. Permita pop-ups para imprimir o relatório.', 'warning');
+            } else {
+                alert('Pop-up bloqueado pelo navegador. Permita pop-ups para imprimir o relatório.');
+            }
+            return null;
+        }
+
+        printWindow.document.open();
+        printWindow.document.write(content);
+        if (title) {
+            try { printWindow.document.title = title; } catch (e) {}
+        }
+        printWindow.document.close();
+
+        if (autoPrint) {
+            setTimeout(() => {
+                try {
+                    printWindow.focus();
+                    printWindow.print();
+                } catch (e) {
+                    console.error('Erro ao acionar impressão:', e);
+                }
+            }, 350);
+        }
+
+        return printWindow;
+    };
+}
