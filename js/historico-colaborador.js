@@ -148,6 +148,7 @@ async function showCollaboratorHistory(funcionarioId) {
 
     // Verifica o cache primeiro
     if (__all_history_cache[funcionarioId]) {
+        renderDashboard(__all_history_cache[funcionarioId]);
         renderTimeline(__all_history_cache[funcionarioId]);
         return;
     }
@@ -203,12 +204,30 @@ async function getCollaboratorHistoryData(funcionarioId) {
         });
     });
     
-    // Atestados
+    const toLocalDateKey = (d) => {
+        if (!d || isNaN(d.getTime())) return null;
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+
+    // Atestados (mapeia também todos os dias cobertos por atestado para evitar duplicidade com faltas)
+    const datasCobertasPorAtestado = new Set();
     atestadosSnap.forEach(doc => {
         const data = doc.data();
+        const atestadoDate = (data.data_atestado)?.toDate();
         const isAccident = data.tipo && data.tipo.toLowerCase().includes('acidente');
+
+        if (atestadoDate && !isNaN(atestadoDate.getTime())) {
+            const isHoras = String(data.duracaoTipo || '').toLowerCase().includes('hora');
+            const qtdDias = isHoras ? 1 : Math.max(1, parseInt(data.dias || data.duracaoValor || 1, 10) || 1);
+            for (let i = 0; i < qtdDias; i++) {
+                const diaCoberto = new Date(atestadoDate.getFullYear(), atestadoDate.getMonth(), atestadoDate.getDate() + i);
+                const key = toLocalDateKey(diaCoberto);
+                if (key) datasCobertasPorAtestado.add(key);
+            }
+        }
+
         combinedHistory.push({
-            date: (data.data_atestado)?.toDate(),
+            date: atestadoDate,
             type: isAccident ? 'Acidente (Atestado)' : 'Atestado', category: 'Atestado',
             icon: isAccident ? 'fa-user-injured' : 'fa-file-medical-alt', color: isAccident ? 'danger' : 'warning',
             description: `<strong>${data.tipo}</strong>: ${data.dias || data.duracaoValor || ''} ${data.duracaoTipo || 'dias'}. ${data.cid ? `CID: ${data.cid}` : ''}`
@@ -221,6 +240,12 @@ async function getCollaboratorHistoryData(funcionarioId) {
         const data = doc.data();
         const dateObj = data.data?.toDate();
         if (!dateObj) return;
+
+        // Se o dia já está coberto por um atestado registrado, não duplica como falta no histórico/relatório
+        const dateKey = toLocalDateKey(dateObj);
+        if (dateKey && datasCobertasPorAtestado.has(dateKey)) {
+            return;
+        }
         
         const dateStr = dateObj.toLocaleDateString('pt-BR');
         if (!faltasPorDia.has(dateStr)) {

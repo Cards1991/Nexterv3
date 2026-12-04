@@ -912,6 +912,7 @@ async function verificarFaltasHoje() {
 // Executa o carregamento assim que a tela for aberta pelo roteador do Nexter (app.js)
 window.inicializarRhidConfig = async function() {
     await carregarFuncionariosAuditoria();
+    inicializarDatasBatidasAntecipadas();
     if (typeof inicializarModuloVisitantes === 'function') {
         await inicializarModuloVisitantes();
     }
@@ -920,24 +921,34 @@ window.inicializarRhidConfig = async function() {
 async function carregarFuncionariosAuditoria() {
     const selectAuditoria = document.getElementById('rhid-auditoria-funcionario');
     const selectApuracao = document.getElementById('rhid-apuracao-funcionario');
+    const selectSetorAntecipadas = document.getElementById('rhid-antecipadas-setor');
     
-    if (!selectAuditoria && !selectApuracao) return;
+    if (!selectAuditoria && !selectApuracao && !selectSetorAntecipadas) return;
 
     try {
         const snap = await window.db.collection('funcionarios').where('status', 'in', ['Ativo', 'ATIVO']).orderBy('nome').get();
         
         let optionsAuditoria = '<option value="">Selecione um funcionário...</option>';
         let optionsApuracao = '<option value="">Todos os Funcionários (Importação em Lote)</option>';
+        const setoresSet = new Set();
         
         snap.forEach(doc => {
             const f = doc.data();
             optionsAuditoria += `<option value="${f.cpf}" data-id="${doc.id}">${f.nome}</option>`;
             // Na importação de apuração, o value pode ser o ID do documento para bater com funcOpcionalId
             optionsApuracao += `<option value="${doc.id}">${f.nome}</option>`;
+            if (f.setor && String(f.setor).trim()) {
+                setoresSet.add(String(f.setor).trim());
+            }
         });
 
         if (selectAuditoria) selectAuditoria.innerHTML = optionsAuditoria;
         if (selectApuracao) selectApuracao.innerHTML = optionsApuracao;
+        if (selectSetorAntecipadas) {
+            const setoresOrdenados = Array.from(setoresSet).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+            selectSetorAntecipadas.innerHTML = '<option value="">Todos os Setores</option>' +
+                setoresOrdenados.map(s => `<option value="${s.replace(/"/g, '&quot;')}">${s}</option>`).join('');
+        }
 
     } catch (e) {
         console.error('Erro ao carregar funcionários', e);
@@ -5030,4 +5041,484 @@ window.toggleSelecionarTodosVisitantes = toggleSelecionarTodosVisitantes;
 window.atualizarContadorSelecionadosLote = atualizarContadorSelecionadosLote;
 window.abrirModalGerenciamentoRhidLote = abrirModalGerenciamentoRhidLote;
 window.executarAcaoEmLoteRhid = executarAcaoEmLoteRhid;
+
+// ==========================================
+// REGISTRO DE BATIDAS ANTECIPADAS (RHID)
+// ==========================================
+
+let resultadosBatidasAntecipadas = [];
+
+function inicializarDatasBatidasAntecipadas() {
+    const inpIni = document.getElementById('rhid-antecipadas-inicio');
+    const inpFim = document.getElementById('rhid-antecipadas-fim');
+    if (!inpIni && !inpFim) return;
+
+    const agora = new Date();
+    const hoje = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, '0')}-${String(agora.getDate()).padStart(2, '0')}`;
+    if (inpIni && !inpIni.value) inpIni.value = hoje;
+    if (inpFim && !inpFim.value) inpFim.value = hoje;
+}
+
+function parseHoraParaMinutos(strHora) {
+    if (!strHora) return null;
+    const match = String(strHora).match(/(\d{1,2}):(\d{2})/);
+    if (!match) return null;
+    const h = parseInt(match[1], 10);
+    const m = parseInt(match[2], 10);
+    if (isNaN(h) || isNaN(m) || h > 23 || m > 59) return null;
+    return h * 60 + m;
+}
+
+function formatarMinutosParaHHMM(totalMin) {
+    if (totalMin === null || totalMin === undefined || isNaN(totalMin)) return '--:--';
+    const abs = Math.abs(Math.round(totalMin));
+    const h = Math.floor(abs / 60);
+    const m = abs % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+function formatarDataBRSimples(isoDate) {
+    if (!isoDate) return '-';
+    const p = String(isoDate).split('T')[0].split('-');
+    return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : isoDate;
+}
+
+async function verificarBatidasAntecipadas() {
+    const btn = document.getElementById('btn-verificar-antecipadas');
+    const btnRegistrarTodas = document.getElementById('btn-registrar-todas-antecipadas');
+    const resumoEl = document.getElementById('rhid-antecipadas-resumo');
+    const container = document.getElementById('rhid-antecipadas-container');
+    const tbody = document.getElementById('rhid-antecipadas-tbody');
+
+    const dtInicio = document.getElementById('rhid-antecipadas-inicio')?.value;
+    const dtFim = document.getElementById('rhid-antecipadas-fim')?.value;
+    const toleranciaMin = Math.max(1, parseInt(document.getElementById('rhid-antecipadas-tolerancia')?.value || '10', 10));
+    const setorFiltro = (document.getElementById('rhid-antecipadas-setor')?.value || '').trim();
+
+    if (!dtInicio || !dtFim) {
+        if (typeof mostrarMensagem === 'function') mostrarMensagem('Selecione a Data Inicial e Final.', 'warning');
+        return;
+    }
+
+    if (dtInicio > dtFim) {
+        if (typeof mostrarMensagem === 'function') mostrarMensagem('A Data Inicial não pode ser maior que a Data Final.', 'warning');
+        return;
+    }
+
+    try {
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Consultando...';
+        if (btnRegistrarTodas) btnRegistrarTodas.classList.add('d-none');
+        resumoEl.classList.add('d-none');
+        container.classList.remove('d-none');
+        tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-muted"><span class="spinner-border spinner-border-sm text-warning me-2"></span> Consultando batidas na nuvem RHiD...</td></tr>';
+
+        const funcSnap = await window.db.collection('funcionarios').where('status', 'in', ['Ativo', 'ATIVO']).get();
+        const idPersons = [];
+        const funcMap = new Map();
+
+        funcSnap.forEach(doc => {
+            const f = doc.data();
+            if (!f.rhidPersonId) return;
+            if (setorFiltro && String(f.setor || '').trim() !== setorFiltro) return;
+
+            idPersons.push(f.rhidPersonId);
+            funcMap.set(String(f.rhidPersonId), {
+                id: doc.id,
+                nome: f.nome || 'Sem Nome',
+                cpf: f.cpf || '',
+                setor: f.setor || 'Não Informado'
+            });
+        });
+
+        if (idPersons.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-muted">Nenhum funcionário ativo com vínculo RHiD encontrado para o filtro selecionado.</td></tr>';
+            resultadosBatidasAntecipadas = [];
+            return;
+        }
+
+        // Busca registros já salvos no período para marcar status "Registrado"
+        const registradosSet = new Set();
+        try {
+            const regSnap = await window.db.collection('batidas_antecipadas')
+                .where('data', '>=', dtInicio)
+                .where('data', '<=', dtFim)
+                .get();
+            regSnap.forEach(d => registradosSet.add(d.id));
+        } catch (e) {
+            console.warn('Aviso ao consultar batidas_antecipadas:', e);
+        }
+
+        const apiBaseUrl = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+            ? 'http://localhost:3000/api'
+            : '/api';
+
+        const CHUNK_SIZE = 20;
+        const encontradas = [];
+
+        for (let i = 0; i < idPersons.length; i += CHUNK_SIZE) {
+            const chunk = idPersons.slice(i, i + CHUNK_SIZE);
+            const response = await fetch(`${apiBaseUrl}/rhid`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    action: 'syncApuration',
+                    startDate: dtInicio,
+                    endDate: dtFim,
+                    idPersons: chunk
+                })
+            });
+
+            const data = await response.json();
+            if (!response.ok || !data.success) {
+                console.warn('[Batidas Antecipadas] Lote ignorado:', data);
+                continue;
+            }
+
+            const apuracoes = data.data || [];
+            apuracoes.forEach(apur => {
+                const func = funcMap.get(String(apur.idPerson));
+                if (!func || !Array.isArray(apur.listAfdtManutencao) || apur.listAfdtManutencao.length === 0) return;
+
+                // 1. Horário previsto de entrada
+                let previstoMin = null;
+                let previstoStr = null;
+
+                const previstas = apur.listAfdtManutencao.filter(b => b.horaPrevista !== null && b.horaPrevista !== undefined && Number(b.horaPrevista) > 0);
+                if (previstas.length > 0) {
+                    const hp = parseInt(previstas[0].horaPrevista, 10);
+                    const h = Math.floor(hp / 100);
+                    const m = hp % 100;
+                    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+                        previstoMin = h * 60 + m;
+                        previstoStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+                    }
+                } else if (apur.strHorarioContratualSimples) {
+                    const match = String(apur.strHorarioContratualSimples).match(/^(\d{2}):(\d{2})/);
+                    if (match) {
+                        previstoStr = `${match[1]}:${match[2]}`;
+                        previstoMin = parseInt(match[1], 10) * 60 + parseInt(match[2], 10);
+                    }
+                }
+
+                // Se não há horário previsto (folga/domingo/feriado), ignora
+                if (previstoMin === null) return;
+
+                // 2. Primeira batida real do dia
+                const batidasReais = apur.listAfdtManutencao
+                    .filter(b => b.idAfd !== null || b.idAfdChange !== null || b.origem)
+                    .map(b => {
+                        const hStr = typeof formatarHoraRhid === 'function' ? formatarHoraRhid(b) : (b.strHora || b.hora || '');
+                        const mins = parseHoraParaMinutos(hStr);
+                        return mins !== null ? { str: formatarMinutosParaHHMM(mins), mins } : null;
+                    })
+                    .filter(Boolean)
+                    .sort((a, b) => a.mins - b.mins);
+
+                if (batidasReais.length === 0) return;
+
+                const primeiraBatida = batidasReais[0];
+                const antecedenciaMin = previstoMin - primeiraBatida.mins;
+
+                // Ignora diferenças > 6h (360 min) para evitar falso positivo em saída de turno noturno na madrugada
+                if (antecedenciaMin > toleranciaMin && antecedenciaMin <= 360) {
+                    const dataStr = apur.date ? String(apur.date).split('T')[0] : dtInicio;
+                    const cpfLimpo = String(func.cpf || func.id).replace(/\D/g, '') || func.id;
+                    const docId = `${cpfLimpo}_${dataStr}`;
+
+                    encontradas.push({
+                        docId,
+                        data: dataStr,
+                        funcionarioId: func.id,
+                        nome: func.nome,
+                        cpf: func.cpf,
+                        setor: func.setor,
+                        rhidPersonId: String(apur.idPerson),
+                        horarioPrevisto: previstoStr,
+                        primeiraBatida: primeiraBatida.str,
+                        antecedenciaMinutos: antecedenciaMin,
+                        toleranciaUsada: toleranciaMin,
+                        registrado: registradosSet.has(docId)
+                    });
+                }
+            });
+        }
+
+        // Ordena por data (mais recente) e maior antecedência
+        encontradas.sort((a, b) => b.data.localeCompare(a.data) || b.antecedenciaMinutos - a.antecedenciaMinutos);
+        resultadosBatidasAntecipadas = encontradas;
+
+        renderizarTabelaBatidasAntecipadas(toleranciaMin);
+
+    } catch (error) {
+        console.error('[Batidas Antecipadas] Erro:', error);
+        tbody.innerHTML = `<tr><td colspan="7" class="text-center py-4 text-danger">Erro ao consultar batidas antecipadas: ${error.message}</td></tr>`;
+        if (typeof mostrarMensagem === 'function') mostrarMensagem('Erro ao consultar batidas antecipadas.', 'error');
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fas fa-search me-1"></i> VERIFICAR BATIDAS';
+    }
+}
+
+function renderizarTabelaBatidasAntecipadas(toleranciaMin) {
+    const resumoEl = document.getElementById('rhid-antecipadas-resumo');
+    const tbody = document.getElementById('rhid-antecipadas-tbody');
+    const btnRegistrarTodas = document.getElementById('btn-registrar-todas-antecipadas');
+
+    if (resultadosBatidasAntecipadas.length === 0) {
+        resumoEl.className = 'alert alert-success py-2 mt-3 mb-0 small';
+        resumoEl.innerHTML = `<i class="fas fa-check-circle me-2"></i> Nenhuma batida antecipada acima de <strong>${toleranciaMin} minutos</strong> encontrada no período.`;
+        tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-muted">Nenhuma ocorrência encontrada.</td></tr>';
+        if (btnRegistrarTodas) btnRegistrarTodas.classList.add('d-none');
+        return;
+    }
+
+    const colaboradoresUnicos = new Set(resultadosBatidasAntecipadas.map(r => r.funcionarioId)).size;
+    const pendentes = resultadosBatidasAntecipadas.filter(r => !r.registrado).length;
+    const maiorAntecedencia = Math.max(...resultadosBatidasAntecipadas.map(r => r.antecedenciaMinutos));
+
+    resumoEl.className = 'alert alert-warning py-2 mt-3 mb-0 small d-flex flex-wrap gap-3 align-items-center';
+    resumoEl.innerHTML = `
+        <span><i class="fas fa-exclamation-triangle me-1"></i> <strong>${resultadosBatidasAntecipadas.length}</strong> batida(s) antecipada(s) (&gt; ${toleranciaMin} min)</span>
+        <span><i class="fas fa-users me-1"></i> <strong>${colaboradoresUnicos}</strong> colaborador(es)</span>
+        <span><i class="fas fa-clock me-1"></i> Maior antecedência: <strong>${maiorAntecedencia} min</strong> (${formatarMinutosParaHHMM(maiorAntecedencia)})</span>
+    `;
+
+    if (btnRegistrarTodas) {
+        if (pendentes > 0) btnRegistrarTodas.classList.remove('d-none');
+        else btnRegistrarTodas.classList.add('d-none');
+    }
+
+    tbody.innerHTML = resultadosBatidasAntecipadas.map((item, idx) => {
+        const badgeCor = item.antecedenciaMinutos >= 30 ? 'bg-danger' : 'bg-warning text-dark';
+        const acaoHtml = item.registrado
+            ? `<span class="badge bg-success"><i class="fas fa-check me-1"></i> Registrado</span>`
+            : `<button class="btn btn-sm btn-outline-primary rounded-pill py-0 px-2" onclick="registrarBatidaAntecipada(${idx})">
+                   <i class="fas fa-save me-1"></i> Registrar
+               </button>`;
+
+        return `
+            <tr>
+                <td class="small fw-semibold">${formatarDataBRSimples(item.data)}</td>
+                <td>
+                    <div class="fw-semibold text-dark">${item.nome}</div>
+                    <div class="text-muted" style="font-size: 0.75rem;">${item.cpf || ''}</div>
+                </td>
+                <td class="small">${item.setor}</td>
+                <td class="text-center font-monospace">${item.horarioPrevisto}</td>
+                <td class="text-center font-monospace fw-bold text-primary">${item.primeiraBatida}</td>
+                <td class="text-center">
+                    <span class="badge ${badgeCor}">-${item.antecedenciaMinutos} min (${formatarMinutosParaHHMM(item.antecedenciaMinutos)})</span>
+                </td>
+                <td class="text-center" id="antecipada-acao-${idx}">${acaoHtml}</td>
+            </tr>
+        `;
+    }).join('');
+}
+
+async function registrarBatidaAntecipada(idx) {
+    const item = resultadosBatidasAntecipadas[idx];
+    if (!item) return;
+
+    const observacao = prompt(`Registrar batida antecipada de ${item.nome} (${formatarDataBRSimples(item.data)} - ${item.antecedenciaMinutos} min antes).\n\nObservação / Orientação (opcional):`, '') ?? null;
+    if (observacao === null) return; // Cancelado pelo usuário
+
+    try {
+        const user = firebase.auth().currentUser;
+        await window.db.collection('batidas_antecipadas').doc(item.docId).set({
+            data: item.data,
+            funcionarioId: item.funcionarioId,
+            nome: item.nome,
+            cpf: item.cpf,
+            setor: item.setor,
+            rhidPersonId: item.rhidPersonId,
+            horarioPrevisto: item.horarioPrevisto,
+            primeiraBatida: item.primeiraBatida,
+            antecedenciaMinutos: item.antecedenciaMinutos,
+            toleranciaUsada: item.toleranciaUsada,
+            observacao: observacao.trim(),
+            registradoPor: user ? (user.displayName || user.email) : 'Sistema',
+            registradoPorUid: user ? user.uid : null,
+            registradoEm: firebase.firestore.FieldValue.serverTimestamp()
+        }, { merge: true });
+
+        item.registrado = true;
+        const cell = document.getElementById(`antecipada-acao-${idx}`);
+        if (cell) {
+            cell.innerHTML = `<span class="badge bg-success"><i class="fas fa-check me-1"></i> Registrado</span>`;
+        }
+        if (typeof mostrarMensagem === 'function') mostrarMensagem('Batida antecipada registrada com sucesso!', 'success');
+    } catch (e) {
+        console.error('Erro ao registrar batida antecipada:', e);
+        if (typeof mostrarMensagem === 'function') mostrarMensagem('Erro ao registrar ocorrência: ' + e.message, 'error');
+    }
+}
+
+async function registrarTodasBatidasAntecipadas() {
+    const pendentes = resultadosBatidasAntecipadas.filter(r => !r.registrado);
+    if (pendentes.length === 0) return;
+
+    if (!confirm(`Deseja registrar todas as ${pendentes.length} ocorrência(s) de batida antecipada no banco de dados?`)) {
+        return;
+    }
+
+    const btn = document.getElementById('btn-registrar-todas-antecipadas');
+    try {
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Salvando...';
+        }
+
+        const user = firebase.auth().currentUser;
+        let batch = window.db.batch();
+        let count = 0;
+
+        for (const item of pendentes) {
+            const ref = window.db.collection('batidas_antecipadas').doc(item.docId);
+            batch.set(ref, {
+                data: item.data,
+                funcionarioId: item.funcionarioId,
+                nome: item.nome,
+                cpf: item.cpf,
+                setor: item.setor,
+                rhidPersonId: item.rhidPersonId,
+                horarioPrevisto: item.horarioPrevisto,
+                primeiraBatida: item.primeiraBatida,
+                antecedenciaMinutos: item.antecedenciaMinutos,
+                toleranciaUsada: item.toleranciaUsada,
+                observacao: 'Registro em lote via Integração RHiD',
+                registradoPor: user ? (user.displayName || user.email) : 'Sistema',
+                registradoPorUid: user ? user.uid : null,
+                registradoEm: firebase.firestore.FieldValue.serverTimestamp()
+            }, { merge: true });
+            item.registrado = true;
+            count++;
+
+            if (count >= 400) {
+                await batch.commit();
+                batch = window.db.batch();
+                count = 0;
+            }
+        }
+
+        if (count > 0) await batch.commit();
+
+        const tol = parseInt(document.getElementById('rhid-antecipadas-tolerancia')?.value || '10', 10);
+        renderizarTabelaBatidasAntecipadas(tol);
+        if (typeof mostrarMensagem === 'function') mostrarMensagem(`${pendentes.length} batida(s) antecipada(s) registrada(s) com sucesso!`, 'success');
+    } catch (e) {
+        console.error('Erro ao registrar em lote:', e);
+        if (typeof mostrarMensagem === 'function') mostrarMensagem('Erro ao registrar ocorrências em lote: ' + e.message, 'error');
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fas fa-save me-1"></i> Registrar Todas';
+        }
+    }
+}
+
+async function carregarHistoricoBatidasAntecipadas() {
+    const container = document.getElementById('rhid-antecipadas-historico-container');
+    const tbody = document.getElementById('rhid-antecipadas-historico-tbody');
+    if (!container || !tbody) return;
+
+    container.classList.remove('d-none');
+    tbody.innerHTML = '<tr><td colspan="8" class="text-center py-3 text-muted"><span class="spinner-border spinner-border-sm me-2"></span> Carregando histórico...</td></tr>';
+
+    try {
+        const snap = await window.db.collection('batidas_antecipadas').orderBy('data', 'desc').limit(200).get();
+        if (snap.empty) {
+            tbody.innerHTML = '<tr><td colspan="8" class="text-center py-3 text-muted">Nenhum registro de batida antecipada salvo até o momento.</td></tr>';
+            return;
+        }
+
+        let html = '';
+        snap.forEach(doc => {
+            const d = doc.data();
+            const safeObs = String(d.observacao || '-').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            html += `
+                <tr>
+                    <td class="small fw-semibold">${formatarDataBRSimples(d.data)}</td>
+                    <td class="small fw-semibold">${d.nome || '-'}</td>
+                    <td class="small">${d.setor || '-'}</td>
+                    <td class="text-center font-monospace small">${d.horarioPrevisto || '-'}</td>
+                    <td class="text-center font-monospace small fw-bold text-primary">${d.primeiraBatida || '-'}</td>
+                    <td class="text-center"><span class="badge bg-warning text-dark">-${d.antecedenciaMinutos || 0} min</span></td>
+                    <td class="small text-muted">${safeObs}</td>
+                    <td class="text-center">
+                        <button class="btn btn-sm btn-outline-danger py-0 px-2" onclick="excluirRegistroBatidaAntecipada('${doc.id}')" title="Excluir registro">
+                            <i class="fas fa-trash-alt"></i>
+                        </button>
+                    </td>
+                </tr>
+            `;
+        });
+        tbody.innerHTML = html;
+    } catch (e) {
+        console.error('Erro ao carregar histórico:', e);
+        tbody.innerHTML = `<tr><td colspan="8" class="text-center py-3 text-danger">Erro ao carregar histórico: ${e.message}</td></tr>`;
+    }
+}
+
+async function excluirRegistroBatidaAntecipada(docId) {
+    if (!confirm('Deseja excluir este registro de batida antecipada?')) return;
+    try {
+        await window.db.collection('batidas_antecipadas').doc(docId).delete();
+        const item = resultadosBatidasAntecipadas.find(r => r.docId === docId);
+        if (item) {
+            item.registrado = false;
+            const tol = parseInt(document.getElementById('rhid-antecipadas-tolerancia')?.value || '10', 10);
+            renderizarTabelaBatidasAntecipadas(tol);
+        }
+        await carregarHistoricoBatidasAntecipadas();
+        if (typeof mostrarMensagem === 'function') mostrarMensagem('Registro excluído.', 'success');
+    } catch (e) {
+        console.error('Erro ao excluir registro:', e);
+        if (typeof mostrarMensagem === 'function') mostrarMensagem('Erro ao excluir: ' + e.message, 'error');
+    }
+}
+
+function exportarBatidasAntecipadasCSV() {
+    if (!resultadosBatidasAntecipadas || resultadosBatidasAntecipadas.length === 0) {
+        if (typeof mostrarMensagem === 'function') mostrarMensagem('Consulte as batidas antecipadas primeiro antes de exportar.', 'warning');
+        return;
+    }
+
+    const headers = ['Data', 'Colaborador', 'CPF', 'Setor', 'Horario Previsto', '1a Batida Real', 'Antecedencia (min)', 'Antecedencia (HH:MM)', 'Status Registro'];
+    const linhas = [headers.join(';')];
+
+    resultadosBatidasAntecipadas.forEach(item => {
+        const vals = [
+            formatarDataBRSimples(item.data),
+            `"${String(item.nome || '').replace(/"/g, '""')}"`,
+            `"${String(item.cpf || '')}"`,
+            `"${String(item.setor || '').replace(/"/g, '""')}"`,
+            item.horarioPrevisto || '',
+            item.primeiraBatida || '',
+            item.antecedenciaMinutos,
+            formatarMinutosParaHHMM(item.antecedenciaMinutos),
+            item.registrado ? 'Registrado' : 'Pendente'
+        ];
+        linhas.push(vals.join(';'));
+    });
+
+    const blob = new Blob(['\uFEFF' + linhas.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const dtIni = document.getElementById('rhid-antecipadas-inicio')?.value || 'periodo';
+    a.href = url;
+    a.download = `batidas_antecipadas_${dtIni}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+}
+
+window.inicializarDatasBatidasAntecipadas = inicializarDatasBatidasAntecipadas;
+window.verificarBatidasAntecipadas = verificarBatidasAntecipadas;
+window.registrarBatidaAntecipada = registrarBatidaAntecipada;
+window.registrarTodasBatidasAntecipadas = registrarTodasBatidasAntecipadas;
+window.carregarHistoricoBatidasAntecipadas = carregarHistoricoBatidasAntecipadas;
+window.excluirRegistroBatidaAntecipada = excluirRegistroBatidaAntecipada;
+window.exportarBatidasAntecipadasCSV = exportarBatidasAntecipadasCSV;
 
