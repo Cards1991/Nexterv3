@@ -91,7 +91,7 @@ const ScriptLoader = {
         'brigada-incendio': ['js/brigada-incendio.js'],
         'controle-extintores': ['js/controle-extintores.js'],
         'controle-reunioes': ['js/controle-reunioes.js'],
-        'historico-colaborador': ['js/historico-colaborador.js?v=2'],
+        'historico-colaborador': ['js/historico-colaborador.js?v=3'],
         'setor-macro': ['js/setor-macro.js'],
         'compliance-denuncia': ['js/compliance-denuncia.js'],
         'gestao-denuncias': ['js/gestao-denuncias.js'],

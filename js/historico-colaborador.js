@@ -226,11 +226,29 @@ async function getCollaboratorHistoryData(funcionarioId) {
             }
         }
 
+        let duracaoTexto = '';
+        if (String(data.duracaoTipo || '').toLowerCase().includes('hora')) {
+            if (typeof data.duracaoValor === 'string' && data.duracaoValor.includes(':')) {
+                duracaoTexto = `${data.duracaoValor} horas`;
+            } else {
+                const horasDec = (data.duracaoValor !== undefined && data.duracaoValor !== null && !isNaN(Number(data.duracaoValor)))
+                    ? Number(data.duracaoValor)
+                    : (Number(data.dias) || 0) * 8;
+                const totalMin = Math.round(horasDec * 60);
+                const hh = String(Math.floor(totalMin / 60)).padStart(2, '0');
+                const mm = String(totalMin % 60).padStart(2, '0');
+                duracaoTexto = `${hh}:${mm} horas`;
+            }
+        } else {
+            const qtd = data.duracaoValor || data.dias || '';
+            duracaoTexto = `${qtd} ${data.duracaoTipo || 'dias'}`.trim();
+        }
+
         combinedHistory.push({
             date: atestadoDate,
             type: isAccident ? 'Acidente (Atestado)' : 'Atestado', category: 'Atestado',
             icon: isAccident ? 'fa-user-injured' : 'fa-file-medical-alt', color: isAccident ? 'danger' : 'warning',
-            description: `<strong>${data.tipo}</strong>: ${data.dias || data.duracaoValor || ''} ${data.duracaoTipo || 'dias'}. ${data.cid ? `CID: ${data.cid}` : ''}`
+            description: `<strong>${data.tipo}</strong>: ${duracaoTexto}. ${data.cid ? `CID: ${data.cid}` : ''}`
         });
     });
 
