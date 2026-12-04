@@ -22,7 +22,7 @@ const ScriptLoader = {
         'faltas': ['js/faltas.js?v=4'],
         'afastamentos': ['js/afastamentos.js?v=4'],
         'atestados': ['js/atestados.js?v=5'],
-        'controle-disciplinar': ['js/controle-disciplinar.js'],
+        'controle-disciplinar': ['js/controle-disciplinar.js?v=2'],
         'dp-calculos': ['js/dp-calculos.js'],
         'controle-cestas': ['js/controle-cestas.js'],
         'rhid-config': ['js/rhid-config.js?v=29'],

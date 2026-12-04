@@ -895,7 +895,7 @@ async function abrirModalImpressaoDisciplinar() {
 async function imprimirRelatorioDisciplinar() {
     const select = document.getElementById('select-imprimir-disciplinar');
     const funcionarioId = select.value;
-    const funcionarioNome = select.options[select.selectedIndex].dataset.nome;
+    const funcionarioNomeSelect = select.options[select.selectedIndex]?.dataset?.nome || 'Colaborador';
 
     if (!funcionarioId) {
         mostrarMensagem("Por favor, selecione um funcionário.", "warning");
@@ -903,89 +903,450 @@ async function imprimirRelatorioDisciplinar() {
     }
 
     try {
-        const snapshot = await db.collection('registros_disciplinares')
-            .where('funcionarioId', '==', funcionarioId)
-            .orderBy('dataOcorrencia', 'desc')
-            .get();
+        const [funcDoc, snapshot] = await Promise.all([
+            db.collection('funcionarios').doc(funcionarioId).get(),
+            db.collection('registros_disciplinares')
+                .where('funcionarioId', '==', funcionarioId)
+                .orderBy('dataOcorrencia', 'desc')
+                .get()
+        ]);
 
-        let tabelaHTML = '<p class="text-muted">Nenhum registro encontrado para este funcionário.</p>';
+        const func = funcDoc.exists ? funcDoc.data() : {};
+        const funcionarioNome = func.nome || funcionarioNomeSelect;
+        const cpf = func.cpf || 'Não informado';
+        const cargo = func.cargo || 'Não informado';
+        const setor = func.setor || 'Não informado';
+        const status = func.status || 'Ativo';
+
+        let admissaoStr = 'Não informada';
+        if (func.dataAdmissao) {
+            const dtAdm = func.dataAdmissao.toDate ? func.dataAdmissao.toDate() : new Date(func.dataAdmissao);
+            if (!isNaN(dtAdm.getTime())) admissaoStr = dtAdm.toLocaleDateString('pt-BR');
+        }
+
+        const escapeHtml = (val) => String(val ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+
+        let totalOcorrencias = 0;
+        let totalAdvertencias = 0;
+        let totalSuspensoes = 0;
+        let totalOutras = 0;
+
+        const getMedidaBadgeClass = (medida = '') => {
+            const m = String(medida).toLowerCase();
+            if (m.includes('suspens') || m.includes('justa causa') || m.includes('demiss')) return 'badge-danger';
+            if (m.includes('escrita')) return 'badge-orange';
+            if (m.includes('verbal') || m.includes('advert')) return 'badge-warning';
+            if (m.includes('orienta') || m.includes('feedback')) return 'badge-info';
+            return 'badge-neutral';
+        };
+
+        let tabelaHTML = `
+            <div class="empty-state">
+                <strong>Nenhum registro disciplinar encontrado</strong>
+                <p>Este colaborador não possui ocorrências disciplinares cadastradas no sistema.</p>
+            </div>
+        `;
+
         if (!snapshot.empty) {
-            tabelaHTML = '<table class="table-custom"><thead><tr><th>Data</th><th>Classificação</th><th>Medida</th><th>Descrição</th></tr></thead><tbody>';
+            let rowsHtml = '';
             snapshot.forEach(doc => {
                 const reg = doc.data();
-                tabelaHTML += `
+                totalOcorrencias++;
+
+                const medidaStr = String(reg.medidaAplicada || 'Não informada');
+                const medidaLower = medidaStr.toLowerCase();
+                if (medidaLower.includes('suspens')) totalSuspensoes++;
+                else if (medidaLower.includes('advert')) totalAdvertencias++;
+                else totalOutras++;
+
+                const dtOcorr = reg.dataOcorrencia?.toDate ? reg.dataOcorrencia.toDate() : (reg.dataOcorrencia ? new Date(reg.dataOcorrencia) : null);
+                const dataFmt = dtOcorr && !isNaN(dtOcorr.getTime()) ? formatarData(dtOcorr) : '-';
+                const badgeClass = getMedidaBadgeClass(medidaStr);
+                const extraSuspensao = reg.diasSuspensao ? ` (${reg.diasSuspensao} dia${Number(reg.diasSuspensao) > 1 ? 's' : ''})` : '';
+
+                rowsHtml += `
                     <tr>
-                        <td>${formatarData(reg.dataOcorrencia.toDate())}</td>
-                        <td><strong>${reg.classificacao || '-'}</strong></td>
-                        <td><span class="badge-custom">${reg.medidaAplicada}</span></td>
-                        <td>${reg.descricao}</td>
+                        <td class="col-date">${escapeHtml(dataFmt)}</td>
+                        <td class="col-class"><strong>${escapeHtml(reg.classificacao || '-')}</strong></td>
+                        <td class="col-medida"><span class="pill ${badgeClass}">${escapeHtml(medidaStr + extraSuspensao)}</span></td>
+                        <td class="col-desc">${escapeHtml(reg.descricao || '-')}</td>
                     </tr>
                 `;
             });
-            tabelaHTML += '</tbody></table>';
+
+            tabelaHTML = `
+                <table class="report-table">
+                    <thead>
+                        <tr>
+                            <th style="width: 88px;">Data</th>
+                            <th style="width: 150px;">Classificação</th>
+                            <th style="width: 155px;">Medida Aplicada</th>
+                            <th>Descrição / Fatos Registrados</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${rowsHtml}
+                    </tbody>
+                </table>
+            `;
         }
 
-        // Pega a URL do logo para incluir na impressão
         const logoEl = document.getElementById('sidebar-logo');
-        const logoUrl = logoEl ? logoEl.src : '';
+        const logoUrl = logoEl && logoEl.src ? logoEl.src : '';
+        const statusColor = String(status).toLowerCase() === 'ativo' ? '#0f766e' : '#b91c1c';
+        const statusBg = String(status).toLowerCase() === 'ativo' ? '#ccfbf1' : '#fee2e2';
 
         const conteudo = `
-            <html>
+            <!DOCTYPE html>
+            <html lang="pt-BR">
                 <head>
-                    <title>Relatório Disciplinar - ${funcionarioNome}</title>
-                    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0-alpha1/dist/css/bootstrap.min.css" rel="stylesheet">
+                    <meta charset="UTF-8">
+                    <title>Relatório Disciplinar - ${escapeHtml(funcionarioNome)}</title>
                     <style>
-                        @page { size: A4; margin: 1.5cm; } 
-                        body { font-family: 'Segoe UI', sans-serif; color: #333; background: #fff; } 
-                        .report-container { max-width: 100%; margin: 0 auto; }
-                        .header { text-align: center; margin-bottom: 30px; border-bottom: 3px solid #0d6efd; padding-bottom: 20px; }
-                        .header h2 { color: #0d6efd; font-weight: 700; margin: 0; text-transform: uppercase; letter-spacing: 1px; }
-                        .header p { color: #6c757d; margin: 5px 0 0; font-size: 0.9rem; }
-                        .info-card { background-color: #f8f9fa; border: 1px solid #e9ecef; border-radius: 8px; padding: 20px; margin-bottom: 30px; }
-                        .info-row { display: flex; justify-content: space-between; margin-bottom: 10px; }
-                        .info-label { font-weight: 600; color: #495057; }
-                        .info-value { font-weight: 500; color: #212529; }
-                        .table-custom { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
-                        .table-custom th { background-color: #0d6efd; color: white; padding: 12px; text-align: left; font-weight: 600; font-size: 0.85rem; text-transform: uppercase; }
-                        .table-custom td { padding: 12px; border-bottom: 1px solid #dee2e6; font-size: 0.9rem; vertical-align: top; }
-                        .table-custom tr:last-child td { border-bottom: 2px solid #0d6efd; }
-                        .badge-custom { background-color: #e9ecef; color: #495057; padding: 4px 8px; border-radius: 4px; font-size: 0.8rem; font-weight: 600; border: 1px solid #ced4da; }
-                        .footer { margin-top: 50px; text-align: center; font-size: 0.8rem; color: #adb5bd; border-top: 1px solid #dee2e6; padding-top: 20px; }
+                        @page { size: A4; margin: 14mm; }
+                        * { box-sizing: border-box; }
+                        body {
+                            font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
+                            color: #1e293b;
+                            background: #ffffff;
+                            margin: 0;
+                            padding: 0;
+                            line-height: 1.45;
+                            -webkit-print-color-adjust: exact;
+                            print-color-adjust: exact;
+                        }
+                        .report-container {
+                            max-width: 182mm;
+                            margin: 0 auto;
+                        }
+                        .top-bar {
+                            display: flex;
+                            justify-content: space-between;
+                            align-items: center;
+                            padding-bottom: 14px;
+                            margin-bottom: 18px;
+                            border-bottom: 2.5px solid #1e3a8a;
+                        }
+                        .brand-block {
+                            display: flex;
+                            align-items: center;
+                            gap: 12px;
+                        }
+                        .brand-logo {
+                            max-height: 40px;
+                            max-width: 110px;
+                            object-fit: contain;
+                        }
+                        .brand-kicker {
+                            font-size: 10px;
+                            font-weight: 700;
+                            letter-spacing: 1.2px;
+                            text-transform: uppercase;
+                            color: #3b82f6;
+                            margin: 0 0 2px 0;
+                        }
+                        .report-title {
+                            font-size: 20px;
+                            font-weight: 800;
+                            color: #0f172a;
+                            margin: 0;
+                            letter-spacing: -0.3px;
+                        }
+                        .report-subtitle {
+                            font-size: 11px;
+                            color: #64748b;
+                            margin: 2px 0 0 0;
+                        }
+                        .meta-block {
+                            text-align: right;
+                            font-size: 11px;
+                            color: #475569;
+                        }
+                        .confidential-tag {
+                            display: inline-block;
+                            font-size: 9px;
+                            font-weight: 700;
+                            letter-spacing: 0.8px;
+                            text-transform: uppercase;
+                            color: #991b1b;
+                            background: #fee2e2;
+                            border: 1px solid #fecaca;
+                            padding: 2px 8px;
+                            border-radius: 999px;
+                            margin-bottom: 5px;
+                        }
+                        .employee-card {
+                            background: #f8fafc;
+                            border: 1px solid #e2e8f0;
+                            border-left: 4px solid #1e3a8a;
+                            border-radius: 8px;
+                            padding: 14px 16px;
+                            margin-bottom: 16px;
+                            break-inside: avoid;
+                        }
+                        .employee-header {
+                            display: flex;
+                            justify-content: space-between;
+                            align-items: center;
+                            padding-bottom: 10px;
+                            margin-bottom: 10px;
+                            border-bottom: 1px solid #e2e8f0;
+                        }
+                        .employee-name {
+                            font-size: 16px;
+                            font-weight: 800;
+                            color: #0f172a;
+                            margin: 0;
+                        }
+                        .status-pill {
+                            font-size: 10px;
+                            font-weight: 700;
+                            text-transform: uppercase;
+                            padding: 3px 10px;
+                            border-radius: 999px;
+                            color: ${statusColor};
+                            background: ${statusBg};
+                        }
+                        .employee-grid {
+                            display: grid;
+                            grid-template-columns: repeat(4, 1fr);
+                            gap: 10px;
+                        }
+                        .info-label {
+                            display: block;
+                            font-size: 9.5px;
+                            font-weight: 700;
+                            text-transform: uppercase;
+                            letter-spacing: 0.5px;
+                            color: #64748b;
+                            margin-bottom: 2px;
+                        }
+                        .info-value {
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: #1e293b;
+                        }
+                        .kpi-grid {
+                            display: grid;
+                            grid-template-columns: repeat(4, 1fr);
+                            gap: 10px;
+                            margin-bottom: 18px;
+                            break-inside: avoid;
+                        }
+                        .kpi-card {
+                            border: 1px solid #e2e8f0;
+                            border-radius: 8px;
+                            padding: 10px 12px;
+                            background: #ffffff;
+                        }
+                        .kpi-card.kpi-total { border-top: 3px solid #1e3a8a; }
+                        .kpi-card.kpi-adv { border-top: 3px solid #f59e0b; }
+                        .kpi-card.kpi-susp { border-top: 3px solid #dc2626; }
+                        .kpi-card.kpi-out { border-top: 3px solid #0ea5e9; }
+                        .kpi-value {
+                            font-size: 20px;
+                            font-weight: 800;
+                            color: #0f172a;
+                            line-height: 1.1;
+                        }
+                        .kpi-label {
+                            font-size: 10px;
+                            font-weight: 600;
+                            text-transform: uppercase;
+                            color: #64748b;
+                            margin-top: 3px;
+                        }
+                        .section-title {
+                            font-size: 12px;
+                            font-weight: 800;
+                            text-transform: uppercase;
+                            letter-spacing: 0.6px;
+                            color: #1e3a8a;
+                            border-left: 4px solid #1e3a8a;
+                            padding-left: 8px;
+                            margin: 0 0 10px 0;
+                        }
+                        .report-table {
+                            width: 100%;
+                            border-collapse: collapse;
+                            font-size: 11.5px;
+                            border: 1px solid #cbd5e1;
+                            border-radius: 6px;
+                            overflow: hidden;
+                        }
+                        .report-table thead th {
+                            background: #1e3a8a;
+                            color: #ffffff;
+                            text-align: left;
+                            padding: 9px 10px;
+                            font-size: 10px;
+                            font-weight: 700;
+                            text-transform: uppercase;
+                            letter-spacing: 0.5px;
+                        }
+                        .report-table tbody td {
+                            padding: 9px 10px;
+                            border-bottom: 1px solid #e2e8f0;
+                            vertical-align: top;
+                            word-wrap: break-word;
+                        }
+                        .report-table tbody tr:nth-child(even) {
+                            background: #f8fafc;
+                        }
+                        .report-table tbody tr {
+                            page-break-inside: avoid;
+                        }
+                        .col-date {
+                            white-space: nowrap;
+                            font-weight: 700;
+                            color: #1e3a8a;
+                        }
+                        .col-desc {
+                            color: #334155;
+                            line-height: 1.45;
+                        }
+                        .pill {
+                            display: inline-block;
+                            padding: 3px 8px;
+                            border-radius: 999px;
+                            font-size: 10px;
+                            font-weight: 700;
+                            line-height: 1.2;
+                        }
+                        .badge-danger { background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; }
+                        .badge-orange { background: #ffedd5; color: #c2410c; border: 1px solid #fed7aa; }
+                        .badge-warning { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+                        .badge-info { background: #dbeafe; color: #1d4ed8; border: 1px solid #bfdbfe; }
+                        .badge-neutral { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }
+                        .empty-state {
+                            text-align: center;
+                            padding: 28px 16px;
+                            background: #f8fafc;
+                            border: 1px dashed #cbd5e1;
+                            border-radius: 8px;
+                            color: #475569;
+                            font-size: 12px;
+                        }
+                        .empty-state p { margin: 4px 0 0 0; color: #64748b; }
+                        .signatures {
+                            display: grid;
+                            grid-template-columns: 1fr 1fr;
+                            gap: 40px;
+                            margin-top: 38px;
+                            break-inside: avoid;
+                        }
+                        .sig-box {
+                            text-align: center;
+                            padding-top: 8px;
+                            border-top: 1px solid #475569;
+                            font-size: 11px;
+                            color: #334155;
+                        }
+                        .sig-role {
+                            font-size: 10px;
+                            color: #64748b;
+                            margin-top: 2px;
+                        }
+                        .footer {
+                            margin-top: 28px;
+                            padding-top: 10px;
+                            border-top: 1px solid #e2e8f0;
+                            display: flex;
+                            justify-content: space-between;
+                            font-size: 9.5px;
+                            color: #94a3b8;
+                        }
                     </style>
                 </head>
                 <body>
                     <div class="report-container">
-                        <div class="header">
-                            <h2>Relatório Disciplinar</h2>
-                            <p>Histórico de Ocorrências e Medidas Disciplinares</p>
+                        <div class="top-bar">
+                            <div class="brand-block">
+                                ${logoUrl ? `<img src="${logoUrl}" alt="Logo" class="brand-logo">` : ''}
+                                <div>
+                                    <p class="brand-kicker">NEXTER • Recursos Humanos</p>
+                                    <h1 class="report-title">Relatório Disciplinar Individual</h1>
+                                    <p class="report-subtitle">Histórico Oficial de Ocorrências e Medidas Aplicadas</p>
+                                </div>
+                            </div>
+                            <div class="meta-block">
+                                <div class="confidential-tag">Uso Interno • Confidencial</div>
+                                <div><strong>Emissão:</strong> ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</div>
+                            </div>
                         </div>
 
-                        <div class="info-card">
-                            <div class="row">
-                                <div class="col-md-6 mb-2">
-                                    <span class="info-label">Colaborador:</span>
-                                    <div class="info-value fs-5">${funcionarioNome}</div>
+                        <div class="employee-card">
+                            <div class="employee-header">
+                                <h2 class="employee-name">${escapeHtml(funcionarioNome)}</h2>
+                                <span class="status-pill">${escapeHtml(status)}</span>
+                            </div>
+                            <div class="employee-grid">
+                                <div>
+                                    <span class="info-label">CPF</span>
+                                    <span class="info-value">${escapeHtml(cpf)}</span>
                                 </div>
-                                <div class="col-md-6 mb-2 text-md-end">
-                                    <span class="info-label">Data de Emissão:</span>
-                                    <div class="info-value">${new Date().toLocaleDateString('pt-BR')}</div>
+                                <div>
+                                    <span class="info-label">Cargo</span>
+                                    <span class="info-value">${escapeHtml(cargo)}</span>
+                                </div>
+                                <div>
+                                    <span class="info-label">Setor</span>
+                                    <span class="info-value">${escapeHtml(setor)}</span>
+                                </div>
+                                <div>
+                                    <span class="info-label">Admissão</span>
+                                    <span class="info-value">${escapeHtml(admissaoStr)}</span>
                                 </div>
                             </div>
                         </div>
 
-                        <h5 class="mb-3 text-primary" style="font-weight: 600; border-left: 4px solid #0d6efd; padding-left: 10px;">Detalhamento das Ocorrências</h5>
+                        <div class="kpi-grid">
+                            <div class="kpi-card kpi-total">
+                                <div class="kpi-value">${totalOcorrencias}</div>
+                                <div class="kpi-label">Total de Registros</div>
+                            </div>
+                            <div class="kpi-card kpi-adv">
+                                <div class="kpi-value">${totalAdvertencias}</div>
+                                <div class="kpi-label">Advertências</div>
+                            </div>
+                            <div class="kpi-card kpi-susp">
+                                <div class="kpi-value">${totalSuspensoes}</div>
+                                <div class="kpi-label">Suspensões</div>
+                            </div>
+                            <div class="kpi-card kpi-out">
+                                <div class="kpi-value">${totalOutras}</div>
+                                <div class="kpi-label">Outras Medidas</div>
+                            </div>
+                        </div>
+
+                        <h3 class="section-title">Detalhamento das Ocorrências</h3>
                         ${tabelaHTML}
 
+                        <div class="signatures">
+                            <div class="sig-box">
+                                <strong>Recursos Humanos / Gestão</strong>
+                                <div class="sig-role">Responsável pela Emissão</div>
+                            </div>
+                            <div class="sig-box">
+                                <strong>${escapeHtml(funcionarioNome)}</strong>
+                                <div class="sig-role">Ciência do Colaborador</div>
+                            </div>
+                        </div>
+
                         <div class="footer">
-                            <p>Documento gerado eletronicamente pelo Sistema Nexter.</p>
-                            <p>Confidencial - Uso Interno</p>
+                            <span>Sistema Nexter • Gestão de Pessoas</span>
+                            <span>Documento gerado eletronicamente em ${new Date().toLocaleString('pt-BR')}</span>
                         </div>
                     </div>
                 </body>
             </html>
         `;
 
-        openPrintWindow(conteudo, { autoPrint: true, name: '_blank' });
+        openPrintWindow(conteudo, { autoPrint: true, name: '_blank', title: `Relatório Disciplinar - ${funcionarioNome}` });
 
     } catch (error) {
         console.error("Erro ao gerar relatório disciplinar:", error);
