@@ -10,7 +10,7 @@ const ScriptLoader = {
      * Map of sections to their required scripts
      */
     sectionScripts: {
-        'empresas': ['js/empresas.js'],
+        'empresas': ['js/empresas.js?v=2'],
         'setores': ['js/setores.js'],
         'funcionarios': ['js/funcionarios.js?v=21'],
         'movimentacoes': ['js/movimentacoes.js'],
@@ -69,7 +69,7 @@ const ScriptLoader = {
         'analise-pessoas': ['js/analise-pessoas.js'],
         'analise-rescisao': ['js/analise-rescisao.js'],
         'dashboard-atividades': ['js/dashboard-atividades.js'],
-        'dashboard-faltas': ['js/dashboard-faltas.js?v=2'],
+        'dashboard-faltas': ['js/dashboard-faltas.js?v=3'],
         'dashboard-manutencao': ['js/dashboard-manutencao.js'],
         'admin-usuarios': ['js/admin.js'],
         'admin-config-iso': ['js/admin-config-iso.js'],

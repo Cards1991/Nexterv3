@@ -13,16 +13,13 @@ async function inicializarDashboardFaltas() {
 
     if (!dashboardFaltasCarregado) {
         await inicializarFiltrosDashboardFaltas(db);
-
-        const btnFiltrar = document.getElementById('btn-filtrar-dashboard-faltas');
-        if (btnFiltrar) {
-            btnFiltrar.addEventListener('click', () => carregarDashboardFaltas(db));
-        }
-        const btnExportar = document.getElementById('btn-exportar-dashboard-faltas');
-        if (btnExportar) {
-            btnExportar.addEventListener('click', exportarDashboardFaltasExcel);
-        }
         dashboardFaltasCarregado = true;
+    }
+
+    const btnFiltrar = document.getElementById('btn-filtrar-dashboard-faltas');
+    if (btnFiltrar && !btnFiltrar.dataset.bound) {
+        btnFiltrar.dataset.bound = '1';
+        btnFiltrar.addEventListener('click', () => carregarDashboardFaltas(db));
     }
 
     console.log('Dashboard de Faltas visível. Carregando dados...');
@@ -520,11 +517,12 @@ function exportarDashboardFaltasExcel() {
         return;
     }
 
-    // Adiciona a biblioteca XLSX se não existir
+    // Adiciona a biblioteca XLSX se não existir (com fallback CSV caso bloqueado/offline)
     if (typeof XLSX === 'undefined') {
         const script = document.createElement('script');
-        script.src = "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.17.0/xlsx.full.min.js";
+        script.src = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
         script.onload = () => exportarDashboardFaltasExcel();
+        script.onerror = () => exportarDashboardFaltasCSVFallback(faltas, funcionariosMap);
         document.head.appendChild(script);
         return;
     }
@@ -617,6 +615,35 @@ function exportarDashboardFaltasExcel() {
     XLSX.writeFile(wb, `Inteligencia_Absenteismo_${new Date().toISOString().split('T')[0]}.xlsx`);
     mostrarMensagem('Exportação completa em Excel concluída!', 'success');
 }
+
+function exportarDashboardFaltasCSVFallback(faltas, funcionariosMap) {
+    const headers = ['Data', 'Colaborador', 'Setor', 'Categoria / Motivo', 'Previsao de Retorno', 'Observacoes'];
+    const linhas = [headers.join(';')];
+    faltas.forEach(f => {
+        const dObj = f.data?.toDate ? f.data.toDate() : new Date(f.data);
+        const func = funcionariosMap.get(f.funcionarioId);
+        linhas.push([
+            !isNaN(dObj.getTime()) ? dObj.toLocaleDateString('pt-BR') : '-',
+            `"${String(f.funcionarioNome || func?.nome || 'N/I').replace(/"/g, '""')}"`,
+            `"${String(f.setor || func?.setor || 'Não Definido').replace(/"/g, '""')}"`,
+            `"${String(f.motivo || 'N/I').replace(/"/g, '""')}"`,
+            `"${String(f.previsaoRetorno || '-').replace(/"/g, '""')}"`,
+            `"${String(f.observacao || '').replace(/"/g, '""')}"`
+        ].join(';'));
+    });
+    const blob = new Blob(['\uFEFF' + linhas.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Inteligencia_Absenteismo_${new Date().toISOString().split('T')[0]}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    mostrarMensagem('Exportação concluída em CSV!', 'success');
+}
+
+window.exportarDashboardFaltasExcel = exportarDashboardFaltasExcel;
 
 function renderizarTabelaFaltasDiarias(faltas) {
     const tbody = document.getElementById('tabela-faltas-diarias-body');

@@ -147,11 +147,12 @@ async function salvarEmpresa() {
     try {
         const nome = document.getElementById('nome-empresa').value;
         const cnpj = document.getElementById('cnpj-empresa')?.value || ''; // Garante que seja uma string vazia se não encontrado
-        const logoFile = document.getElementById('logo-empresa').files[0];
+        const logoInput = document.getElementById('logo-empresa');
+        const logoFile = logoInput && logoInput.files ? logoInput.files[0] : null;
         const temTerceiros = document.getElementById('empresa-check-terceiro')?.checked || false;
-        const percTerceiros = temTerceiros ? (parseFloat(document.getElementById('empresa-input-terceiro').value) || 0) : 0;
+        const percTerceiros = temTerceiros ? (parseFloat(document.getElementById('empresa-input-terceiro')?.value) || 0) : 0;
         const temPatronal = document.getElementById('empresa-check-patronal')?.checked || false;
-        const percPatronal = temPatronal ? (parseFloat(document.getElementById('empresa-input-patronal').value) || 0) : 0;
+        const percPatronal = temPatronal ? (parseFloat(document.getElementById('empresa-input-patronal')?.value) || 0) : 0;
 
         await ensureJornadaFields();
         // Captura jornada
