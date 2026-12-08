@@ -771,14 +771,25 @@ async function verificarFaltasHoje() {
             });
         }
 
+        // Paleta explícita de alto contraste (evita conflito de bg-danger + text-danger)
+        const categoryThemes = {
+            danger:    { headerBg: '#fef2f2', headerText: '#991b1b', border: '#fecaca', pillBg: '#dc2626', pillText: '#ffffff' },
+            success:   { headerBg: '#f0fdf4', headerText: '#166534', border: '#bbf7d0', pillBg: '#16a34a', pillText: '#ffffff' },
+            warning:   { headerBg: '#fffbeb', headerText: '#92400e', border: '#fde68a', pillBg: '#d97706', pillText: '#ffffff' },
+            info:      { headerBg: '#f0f9ff', headerText: '#075985', border: '#bae6fd', pillBg: '#0284c7', pillText: '#ffffff' },
+            secondary: { headerBg: '#f8fafc', headerText: '#334155', border: '#cbd5e1', pillBg: '#475569', pillText: '#ffffff' },
+            dark:      { headerBg: '#f1f5f9', headerText: '#0f172a', border: '#94a3b8', pillBg: '#1e293b', pillText: '#ffffff' }
+        };
+
         // Helper para gerar html de categoria
-        const renderCategory = (title, icon, colorClass, list, badgeText) => {
+        const renderCategory = (title, icon, themeKey, list, badgeText) => {
             if (list.length === 0) return '';
-            
+            const theme = categoryThemes[themeKey] || categoryThemes.secondary;
+
             let listHtml = list.map(f => {
                 let extra = '';
                 if (f.atestadoInfo) {
-                    extra = `<br><span class="text-success small fw-bold extra-info"><i class="fas fa-notes-medical"></i> Atestado de ${f.atestadoInfo.dias} dias (${f.atestadoInfo.tipo || 'Motivo N/I'})</span>`;
+                    extra = `<div class="mt-1"><span class="small fw-semibold" style="color: #15803d;"><i class="fas fa-notes-medical me-1"></i> Atestado de ${f.atestadoInfo.dias} dias (${f.atestadoInfo.tipo || 'Motivo N/I'})</span></div>`;
                 } else if (f.feriasInfo) {
                     const fmtDt = (dVal) => {
                         if (!dVal) return '-';
@@ -798,20 +809,21 @@ async function verificarFaltasHoje() {
                     const dIni = fmtDt(f.feriasInfo.dataInicio);
                     const dFim = fmtDt(f.feriasInfo.dataFim);
                     const tipoDesc = f.feriasInfo.tipo || 'Férias';
-                    extra = `<br><span class="text-primary small fw-bold extra-info"><i class="fas fa-umbrella-beach"></i> ${tipoDesc} (${dIni} até ${dFim})</span>`;
+                    extra = `<div class="mt-1"><span class="small fw-semibold" style="color: #0369a1;"><i class="fas fa-umbrella-beach me-1"></i> ${tipoDesc} (${dIni} até ${dFim})</span></div>`;
                 } else if (f.condicao && f.condicao !== 'Normal') {
-                    extra = `<br><span class="text-muted small extra-info">${f.condicao}</span>`;
+                    extra = `<div class="mt-1"><span class="text-muted small">${f.condicao}</span></div>`;
                 }
 
                 let actions = '';
                 if (title === 'Faltas Injustificadas') {
                     actions = `
-                    <div class="mt-2 p-2 bg-light rounded border border-danger border-opacity-25 falta-batch-item" data-id="${f.id}" data-nome="${f.nome.replace(/'/g, '&apos;')}" data-setor="${(f.setor || '').replace(/'/g, '&apos;')}">
+                    <div class="mt-2 p-2 rounded falta-batch-item" style="background-color: #fff5f5; border: 1px solid #fecaca;" data-id="${f.id}" data-nome="${f.nome.replace(/'/g, '&apos;')}" data-setor="${(f.setor || '').replace(/'/g, '&apos;')}">
                         <div class="row g-2">
                             <div class="col-12">
-                                <select class="form-select form-select-sm bg-white border-0 shadow-sm falta-batch-motivo">
+                                <select class="form-select form-select-sm bg-white falta-batch-motivo">
                                     <option value="">(Ignorar - Manter como Falta)</option>
                                     <option value="Falta Injustificada">Confirmar Falta Injustificada</option>
+                                    <option value="Atestado (não Lançado)">Atestado (não Lançado)</option>
                                     <option value="Esquecimento de Batida">Esquecimento de Batida</option>
                                     <option value="Problema de Energia/Internet">Problema de Energia / Internet</option>
                                     <option value="Problema no Transporte">Problema no Transporte</option>
@@ -821,7 +833,7 @@ async function verificarFaltasHoje() {
                                 </select>
                             </div>
                             <div class="col-12">
-                                <input type="text" class="form-control form-control-sm bg-white border-0 shadow-sm falta-batch-obs" placeholder="Obs (opcional)">
+                                <input type="text" class="form-control form-control-sm bg-white falta-batch-obs" placeholder="Obs (opcional)">
                             </div>
                         </div>
                     </div>`;
@@ -830,23 +842,23 @@ async function verificarFaltasHoje() {
                 return `
                 <div class="list-group-item py-2 px-3">
                     <div class="d-flex flex-column">
-                        <div class="d-flex justify-content-between align-items-center mb-1">
-                            <div>
-                                <div class="fw-bold text-dark small">${f.nome}</div>
+                        <div class="d-flex justify-content-between align-items-center gap-2">
+                            <div class="overflow-hidden">
+                                <div class="fw-bold text-dark small text-truncate">${f.nome}</div>
                                 <div class="text-muted" style="font-size: 0.75rem;"><i class="fas fa-building me-1"></i> ${f.setor || 'N/I'}</div>
                             </div>
-                            <span class="badge bg-${colorClass} rounded-pill shadow-sm" style="font-size: 0.7rem;">${badgeText}</span>
+                            <span class="badge rounded-pill flex-shrink-0" style="background-color: ${theme.pillBg}; color: ${theme.pillText}; font-size: 0.7rem; padding: 0.35em 0.7em;">${badgeText}</span>
                         </div>
                         ${extra}
                         ${actions}
                     </div>
                 </div>`;
             }).join('');
-            
+
             if (title === 'Faltas Injustificadas' && list.length > 0) {
                 listHtml += `
                     <div class="list-group-item bg-light text-end p-3">
-                        <button class="btn btn-danger fw-bold shadow-sm rounded-pill px-4" onclick="salvarLoteFaltasRhid()">
+                        <button class="btn btn-danger btn-sm fw-bold shadow-sm rounded-pill px-4" onclick="salvarLoteFaltasRhid()">
                             <i class="fas fa-save me-2"></i> Salvar Lote
                         </button>
                     </div>
@@ -854,9 +866,15 @@ async function verificarFaltasHoje() {
             }
 
             return `
-                <div class="card shadow-sm border-0 border-${colorClass} border-opacity-25 mb-3" style="border-radius: 12px;">
-                    <div class="card-header bg-${colorClass} bg-opacity-10 text-${colorClass} border-0 fw-bold py-2 d-flex justify-content-between align-items-center" style="border-radius: 12px 12px 0 0;">
-                        <div><i class="${icon} me-2"></i> ${list.length} ${title}</div>
+                <div class="card shadow-sm mb-3" style="border-radius: 12px; border: 1px solid ${theme.border}; overflow: hidden;">
+                    <div class="card-header py-2 px-3 d-flex justify-content-between align-items-center" style="background-color: ${theme.headerBg} !important; color: ${theme.headerText} !important; border-bottom: 1px solid ${theme.border};">
+                        <div class="fw-bold small d-flex align-items-center gap-2" style="color: ${theme.headerText} !important;">
+                            <i class="${icon}"></i>
+                            <span>${title}</span>
+                        </div>
+                        <span class="badge rounded-pill fw-bold" style="background-color: ${theme.pillBg} !important; color: ${theme.pillText} !important; font-size: 0.78rem; padding: 0.35em 0.75em;">
+                            ${list.length}
+                        </span>
                     </div>
                     <div class="card-body p-0">
                         <div class="list-group list-group-flush" style="max-height: 400px; overflow-y: auto;">
@@ -867,18 +885,51 @@ async function verificarFaltasHoje() {
             `;
         };
 
+        const totalGeralAusencias = faltantes.length + catAtestado.length + catAfastado.length + catFerias.length + catExterno.length + catSemControle.length + catSumidos.length;
+
         let html = `
-            <div class="d-flex justify-content-between align-items-center mb-3">
-                <h6 class="mb-0 fw-bold text-dark"><i class="fas fa-chart-pie me-2"></i> Relatório de Absenteísmo de Hoje</h6>
-                <button class="btn btn-sm btn-success rounded-pill fw-bold shadow-sm" onclick="exportarFaltasCSV()">
-                    <i class="fas fa-file-excel me-1"></i> Exportar Relatório Completo
-                </button>
+            <div class="p-3 rounded-3 mb-3 border" style="background: linear-gradient(135deg, #f8fafc 0%, #eef2ff 100%);">
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+                    <div>
+                        <h6 class="mb-0 fw-bold text-dark"><i class="fas fa-chart-pie text-primary me-2"></i> Relatório de Absenteísmo (${hoje.split('-').reverse().join('/')})</h6>
+                        <small class="text-muted">Total de ocorrências sem batida: <strong>${totalGeralAusencias}</strong></small>
+                    </div>
+                    <button class="btn btn-sm btn-success rounded-pill fw-bold shadow-sm px-3" onclick="exportarFaltasCSV()">
+                        <i class="fas fa-file-excel me-1"></i> Exportar Completo
+                    </button>
+                </div>
+                <div class="row g-2 text-center">
+                    <div class="col-6 col-sm-3">
+                        <div class="p-2 rounded-3 bg-white border" style="border-color: #fecaca !important;">
+                            <div class="fs-5 fw-bold" style="color: #dc2626;">${faltantes.length}</div>
+                            <div class="text-muted" style="font-size: 0.72rem; font-weight: 600;">Faltas Injustif.</div>
+                        </div>
+                    </div>
+                    <div class="col-6 col-sm-3">
+                        <div class="p-2 rounded-3 bg-white border" style="border-color: #bbf7d0 !important;">
+                            <div class="fs-5 fw-bold" style="color: #16a34a;">${catAtestado.length}</div>
+                            <div class="text-muted" style="font-size: 0.72rem; font-weight: 600;">Atestados</div>
+                        </div>
+                    </div>
+                    <div class="col-6 col-sm-3">
+                        <div class="p-2 rounded-3 bg-white border" style="border-color: #fde68a !important;">
+                            <div class="fs-5 fw-bold" style="color: #d97706;">${catAfastado.length}</div>
+                            <div class="text-muted" style="font-size: 0.72rem; font-weight: 600;">Afastados</div>
+                        </div>
+                    </div>
+                    <div class="col-6 col-sm-3">
+                        <div class="p-2 rounded-3 bg-white border" style="border-color: #bae6fd !important;">
+                            <div class="fs-5 fw-bold" style="color: #0284c7;">${catFerias.length}</div>
+                            <div class="text-muted" style="font-size: 0.72rem; font-weight: 600;">Férias</div>
+                        </div>
+                    </div>
+                </div>
             </div>
         `;
         html += renderCategory('Faltas Injustificadas', 'fas fa-exclamation-triangle', 'danger', faltantes, 'Ausente');
         html += renderCategory('Em Atestado Médico', 'fas fa-briefcase-medical', 'success', catAtestado, 'Atestado');
-        html += renderCategory('Afastamentos Ativos', 'fas fa-user-injured', 'warning text-dark', catAfastado, 'Afastado');
-        html += renderCategory('Em Férias', 'fas fa-umbrella-beach', 'info text-dark', catFerias, 'Férias');
+        html += renderCategory('Afastamentos Ativos', 'fas fa-user-injured', 'warning', catAfastado, 'Afastado');
+        html += renderCategory('Em Férias', 'fas fa-umbrella-beach', 'info', catFerias, 'Férias');
         html += renderCategory('Trabalho Externo', 'fas fa-car', 'secondary', catExterno, 'Externo');
         html += renderCategory('Sem Controle de Jornada', 'fas fa-user-clock', 'secondary', catSemControle, 'Sem Controle');
         html += renderCategory('Colaboradores Sumidos', 'fas fa-ghost', 'dark', catSumidos, 'Sumido');
@@ -1690,6 +1741,7 @@ window.abrirModalAcoesFaltaRhid = function(funcId, funcNome, funcSetor) {
                             <select class="form-select bg-light border-0 shadow-sm" id="acao-falta-motivo">
                                 <option value="Esquecimento de Batida">Esquecimento de Batida</option>
                                 <option value="Falta Injustificada">Falta Injustificada</option>
+                                <option value="Atestado (não Lançado)">Atestado (não Lançado)</option>
                                 <option value="Problema de Energia/Internet">Problema de Energia / Internet</option>
                                 <option value="Problema no Transporte">Problema no Transporte</option>
                                 <option value="Atraso Justificado">Atraso Justificado</option>

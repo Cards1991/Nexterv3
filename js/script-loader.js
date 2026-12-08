@@ -25,7 +25,7 @@ const ScriptLoader = {
         'controle-disciplinar': ['js/controle-disciplinar.js?v=2'],
         'dp-calculos': ['js/dp-calculos.js'],
         'controle-cestas': ['js/controle-cestas.js'],
-        'rhid-config': ['js/rhid-config.js?v=29'],
+        'rhid-config': ['js/rhid-config.js?v=31'],
         'dp-horas-extras': ['js/horas-extras.js'],
         'calculo-ferias': ['js/calculo-ferias.js?v=8'],
         'dp-horas-extras-lancamento': ['js/horas-extras-lancamento.js'],
@@ -97,7 +97,8 @@ const ScriptLoader = {
         'gestao-denuncias': ['js/gestao-denuncias.js'],
         'recursos-humanos': ['js/recursos-humanos.js'],
         'cadastro-terceirizados': ['js/terceirizados.js'],
-        'vigilancia-gestao': ['js/vigilancia-gestao.js?v=7']
+        'vigilancia-gestao': ['js/vigilancia-gestao.js?v=7'],
+        'controle-estoque': ['js/controle-estoque.js?v=1']
     },
 
     /**
