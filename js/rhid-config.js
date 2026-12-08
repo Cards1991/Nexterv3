@@ -839,7 +839,7 @@ async function verificarFaltasHoje() {
                         <div class="row g-2">
                             <div class="col-12">
                                 <select class="form-select form-select-sm bg-white falta-batch-motivo">
-                                    <option value="">(Ignorar - Manter como Falta)</option>
+                                    <option value="">(Padrão: Falta Injustificada)</option>
                                     <option value="Falta Injustificada">Confirmar Falta Injustificada</option>
                                     <option value="Atestado (não Lançado)">Atestado (não Lançado)</option>
                                     <option value="Esquecimento de Batida">Esquecimento de Batida</option>
@@ -1888,15 +1888,14 @@ window.salvarLoteFaltasRhid = async function() {
     const idsJaIncluidos = new Set();
     let qtdeSalvos = 0;
 
-    // 1. Itens da manutenção manual de Faltas Injustificadas (incluindo Atestado (não Lançado))
+    // 1. Itens de Faltas Injustificadas (quem não teve manutenção selecionada vai automaticamente como "Falta Injustificada")
     items.forEach(item => {
         const funcId = item.getAttribute('data-id');
         const funcNome = item.getAttribute('data-nome');
         const funcSetor = item.getAttribute('data-setor');
-        const motivo = item.querySelector('.falta-batch-motivo').value;
+        const motivoSelecionado = item.querySelector('.falta-batch-motivo').value;
+        const motivo = motivoSelecionado || 'Falta Injustificada';
         const obs = item.querySelector('.falta-batch-obs').value;
-
-        if (!motivo) return;
 
         let previsaoRetorno = '';
         if (motivo === 'Atestado (não Lançado)') {
