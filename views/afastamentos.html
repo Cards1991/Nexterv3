@@ -1,6 +1,9 @@
 <div class="d-flex justify-content-between align-items-center mb-4">
     <h2 class="page-title mb-0">Gestão de Afastamentos</h2>
     <div>
+        <button class="btn btn-success shadow-sm me-2" onclick="exportarAfastamentosExcel()">
+            <i class="fas fa-file-excel me-2"></i> Exportar Excel
+        </button>
         <button class="btn btn-warning shadow-sm me-2" onclick="sincronizarAfastamentosLegados()">
             <i class="fas fa-magic me-2"></i> Forçar Sincronização
         </button>
@@ -50,10 +53,12 @@
 <div class="d-flex justify-content-between align-items-center mb-3">
     <div class="input-group shadow-sm" style="max-width: 350px;">
         <span class="input-group-text bg-white border-end-0"><i class="fas fa-search text-muted"></i></span>
-        <input type="text" id="filtro-busca-afastamento" class="form-control border-start-0 ps-0" placeholder="Buscar colaborador..." onkeyup="filtrarAfastamentosGrid()">
+        <input type="text" id="filtro-busca-afastamento" class="form-control border-start-0 ps-0"
+            placeholder="Buscar colaborador..." onkeyup="filtrarAfastamentosGrid()">
     </div>
     <div class="d-flex gap-2">
-        <select id="filtro-status-afastamento" class="form-select shadow-sm" style="max-width: 200px;" onchange="filtrarAfastamentosGrid()">
+        <select id="filtro-status-afastamento" class="form-select shadow-sm" style="max-width: 200px;"
+            onchange="filtrarAfastamentosGrid()">
             <option value="Todos">Todos os Status</option>
             <option value="Pendente" selected>Pendentes</option>
             <option value="Ativo">Ativos/Efetivados</option>
@@ -77,22 +82,25 @@
         <div class="modal-content">
             <div class="modal-header bg-success text-white">
                 <h5 class="modal-title"><i class="fas fa-check-circle me-2"></i>Efetivar Afastamento</h5>
-                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"
+                    aria-label="Close"></button>
             </div>
             <div class="modal-body">
                 <p>Por favor, informe a <strong>Previsão de Retorno</strong> para efetivar este afastamento.</p>
                 <form id="form-efetivar-afastamento">
                     <input type="hidden" id="efetivar-afastamento-id">
                     <div class="mb-3">
-                        <label for="efetivar-data-retorno" class="form-label text-dark fw-bold">Data de Retorno Prevista</label>
+                        <label for="efetivar-data-retorno" class="form-label text-dark fw-bold">Data de Retorno
+                            Prevista</label>
                         <input type="date" class="form-control border-success" id="efetivar-data-retorno" required>
                     </div>
                 </form>
             </div>
             <div class="modal-footer bg-light">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
-                <button type="button" class="btn btn-success" onclick="confirmarEfetivacao()"><i class="fas fa-check me-2"></i>Efetivar</button>
+                <button type="button" class="btn btn-success" onclick="confirmarEfetivacao()"><i
+                        class="fas fa-check me-2"></i>Efetivar</button>
             </div>
         </div>
     </div>
-</div>
+</div>

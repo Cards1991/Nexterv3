@@ -10,10 +10,10 @@ let __dados_dashboard_faltas_cache = { faltas: [], funcionariosMap: new Map() };
 async function inicializarDashboardFaltas() {
     // Obter a instância do Firestore
     const db = obterFirestore(); // Você precisa criar essa função
-    
+
     if (!dashboardFaltasCarregado) {
         await inicializarFiltrosDashboardFaltas(db);
-        
+
         const btnFiltrar = document.getElementById('btn-filtrar-dashboard-faltas');
         if (btnFiltrar) {
             btnFiltrar.addEventListener('click', () => carregarDashboardFaltas(db));
@@ -24,7 +24,7 @@ async function inicializarDashboardFaltas() {
         }
         dashboardFaltasCarregado = true;
     }
-    
+
     console.log('Dashboard de Faltas visível. Carregando dados...');
     await carregarDashboardFaltas(db);
 }
@@ -34,10 +34,10 @@ async function inicializarFiltrosDashboardFaltas(db) {
     const hoje = new Date();
     const inicioMes = new Date(hoje.getFullYear(), hoje.getMonth(), 1).toISOString().split('T')[0];
     const fimMes = new Date(hoje.getFullYear(), hoje.getMonth() + 1, 0).toISOString().split('T')[0];
-    
+
     const dataInicioEl = document.getElementById('dash-faltas-data-inicio');
     const dataFimEl = document.getElementById('dash-faltas-data-fim');
-    
+
     if (dataInicioEl && !dataInicioEl.value) dataInicioEl.value = inicioMes;
     if (dataFimEl && !dataFimEl.value) dataFimEl.value = fimMes;
 
@@ -80,12 +80,14 @@ async function carregarDashboardFaltas(db) {
     rankingContainer.innerHTML = `<div class="list-group-item text-center p-4"><i class="fas fa-spinner fa-spin"></i> Carregando ranking...</div>`;
 
     try {
-        // 1. Buscar todos os funcionários para mapear IDs para nomes
+        // 1. Buscar funcionários (ativos, afastados, férias, etc.) para não ocultar afastamentos/atestados
         console.log(`[DashFaltas Func] Query ts: ${Date.now()}`);
-        const funcionariosSnapshot = await db.collection('funcionarios')
-            .where('status', '==', 'Ativo')
-            .get({source: 'server'});
-        
+        const [funcionariosSnapshot, afastamentosSnap, atestadosSnap] = await Promise.all([
+            db.collection('funcionarios').get({ source: 'server' }),
+            db.collection('afastamentos').get(),
+            db.collection('atestados').get()
+        ]);
+
         const funcionariosMap = new Map();
         funcionariosSnapshot.forEach(doc => {
             const data = doc.data();
@@ -93,13 +95,57 @@ async function carregarDashboardFaltas(db) {
                 nome: data.nome || 'Nome não informado',
                 empresa: data.empresa || 'Não definida',
                 setor: data.setor || 'Não definido',
-                sexo: data.sexo || 'Não informado'
+                sexo: data.sexo || 'Não informado',
+                status: data.status || 'Ativo'
             });
         });
 
+        const calcularProximoDiaUtil = (baseDate) => {
+            const d = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + 1);
+            while (d.getDay() === 0 || d.getDay() === 6) {
+                d.setDate(d.getDate() + 1);
+            }
+            return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+        };
+
+        const fmtDataRetorno = (val) => {
+            if (!val) return '';
+            if (typeof val === 'string') {
+                const clean = val.includes('T') ? val.split('T')[0] : val;
+                const p = clean.split('-');
+                if (p.length === 3) return `${p[2]}/${p[1]}/${p[0]}`;
+                return val;
+            }
+            const d = val.toDate ? val.toDate() : new Date(val);
+            if (isNaN(d.getTime())) return '';
+            return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+        };
+
+        const mapAfastamentosAtivos = new Map();
+        afastamentosSnap.forEach(doc => {
+            const af = doc.data();
+            const st = String(af.status || '').toLowerCase();
+            if (st === 'retornou' || st === 'declinado' || st === 'encerrado') return;
+            if (af.funcionarioId) mapAfastamentosAtivos.set(af.funcionarioId, af);
+        });
+
+        const mapAtestadoRecente = new Map();
+        atestadosSnap.forEach(doc => {
+            const at = doc.data();
+            if (!at.funcionarioId || !at.data_atestado) return;
+            const dt = at.data_atestado.toDate ? at.data_atestado.toDate() : new Date(at.data_atestado);
+            if (isNaN(dt.getTime())) return;
+            const prev = mapAtestadoRecente.get(at.funcionarioId);
+            if (!prev || dt > prev._dt) {
+                mapAtestadoRecente.set(at.funcionarioId, { ...at, _dt: dt });
+            }
+        });
+
+        const proximoDiaUtilHoje = calcularProximoDiaUtil(new Date());
+
         // 2. Buscar faltas com filtro de data
         let query = db.collection('faltas_diarias');
-        
+
         const dataInicio = document.getElementById('dash-faltas-data-inicio')?.value;
         const dataFim = document.getElementById('dash-faltas-data-fim')?.value;
         const setorFiltro = document.getElementById('dash-faltas-setor')?.value;
@@ -118,14 +164,39 @@ async function carregarDashboardFaltas(db) {
         }
 
         console.log(`[DashFaltas] Query ts: ${Date.now()} - Filters: ${dataInicio} to ${dataFim}, setor: ${setorFiltro}`);
-        const faltasSnapshot = await query.get({source: 'server'});
-        const faltas = faltasSnapshot.docs.map(doc => ({ 
-            id: doc.id, 
-            ...doc.data() 
-        }));
+        const faltasSnapshot = await query.get({ source: 'server' });
+        const faltas = faltasSnapshot.docs.map(doc => {
+            const raw = { id: doc.id, ...doc.data() };
+            const motLower = String(raw.motivo || '').toLowerCase();
+            let prevRetorno = raw.previsaoRetorno || '';
+
+            if (!prevRetorno) {
+                if (motLower.includes('não lançado') || motLower.includes('nao lancado')) {
+                    prevRetorno = proximoDiaUtilHoje;
+                } else if (motLower.includes('afastamento')) {
+                    const af = mapAfastamentosAtivos.get(raw.funcionarioId);
+                    if (af) {
+                        prevRetorno = fmtDataRetorno(af.dataRetorno || af.dataFim || af.previsaoRetorno) || 'A definir (INSS)';
+                    } else {
+                        prevRetorno = 'A definir (INSS)';
+                    }
+                } else if (motLower.includes('atestado')) {
+                    const at = mapAtestadoRecente.get(raw.funcionarioId);
+                    if (at && at._dt) {
+                        const dias = Math.max(1, parseInt(at.dias || 1, 10));
+                        const dtFim = new Date(at._dt.getFullYear(), at._dt.getMonth(), at._dt.getDate() + (dias - 1));
+                        prevRetorno = calcularProximoDiaUtil(dtFim);
+                    } else {
+                        prevRetorno = proximoDiaUtilHoje;
+                    }
+                }
+            }
+            raw.previsaoRetorno = prevRetorno;
+            return raw;
+        });
 
         // Atualizar cache para exportação
-        __dados_dashboard_faltas_cache = { faltas, funcionariosMap };
+        __dados_dashboard_faltas_cache = { faltas: [], funcionariosMap };
 
         // 3. Processar os dados para o ranking e KPIs, com deduplicação de faltas no mesmo dia.
         const contagemFaltas = {}; // Objeto para armazenar Sets de datas de falta por funcionário
@@ -140,21 +211,25 @@ async function carregarDashboardFaltas(db) {
 
         faltas.forEach(falta => {
             const idFuncionario = falta.funcionarioId;
-            const funcionario = funcionariosMap.get(idFuncionario);
+            const funcionario = funcionariosMap.get(idFuncionario) || {
+                nome: falta.funcionarioNome || 'Nome não informado',
+                empresa: 'Não definida',
+                setor: falta.setor || 'Não definido'
+            };
 
-            if (idFuncionario && funcionario) {
+            if (idFuncionario) {
                 if (setorFiltro && funcionario.setor !== setorFiltro) return;
 
                 faltasFiltradas.push(falta);
-                const dataFaltaStr = falta.data?.toDate().toDateString();
+                const dataFaltaStr = falta.data?.toDate ? falta.data.toDate().toDateString() : new Date(falta.data).toDateString();
                 if (!dataFaltaStr) return;
 
                 const faltaKey = `${idFuncionario}_${dataFaltaStr}`;
-                
+
                 // Track motivos
                 const mot = falta.motivo || 'Sem Motivo';
                 faltasPorMotivo[mot] = (faltasPorMotivo[mot] || 0) + 1;
-                
+
                 if (mot.toLowerCase().includes('injustificada') || mot.toLowerCase().includes('esquecimento')) {
                     totalInjustificadas++;
                 }
@@ -172,18 +247,20 @@ async function carregarDashboardFaltas(db) {
                 }
             }
         });
-        
+
+        __dados_dashboard_faltas_cache = { faltas: faltasFiltradas, funcionariosMap };
+
         // Calcular reincidentes
         for (const [fId, dias] of Object.entries(contagemFaltas)) {
             if (dias.size >= 2) infratoresRepeticao++;
         }
-        
+
         const rankingArray = Object.entries(contagemFaltas)
             .map(([funcionarioId, datas]) => {
                 const funcionario = funcionariosMap.get(funcionarioId) || { nome: 'Desconhecido', empresa: '', setor: '' };
                 return {
                     funcionarioId, nome: funcionario.nome, empresa: funcionario.empresa, setor: funcionario.setor,
-                    totalFaltas: datas.size 
+                    totalFaltas: datas.size
                 };
             })
             .sort((a, b) => b.totalFaltas - a.totalFaltas);
@@ -337,9 +414,9 @@ function renderizarGraficoSetor(dados) {
     }
 
     // Ordenar por valor decrescente
-    const sortedEntries = Object.entries(dados).sort(([,a], [,b]) => b - a);
+    const sortedEntries = Object.entries(dados).sort(([, a], [, b]) => b - a);
     const labels = sortedEntries.map(([k]) => k);
-    const values = sortedEntries.map(([,v]) => v);
+    const values = sortedEntries.map(([, v]) => v);
 
     // Ajuste dinâmico de altura para permitir rolagem se houver muitos setores
     const wrapper = document.getElementById('chart-wrapper-setor');
@@ -376,25 +453,25 @@ function renderizarGraficoSetor(dados) {
 
 function renderizarGraficoEvolucao(faltas) {
     const ctx = document.getElementById('grafico-evolucao-faltas-dia')?.getContext('2d');
-    if(!ctx) return;
-    if(chartEvolucao) chartEvolucao.destroy();
-    
+    if (!ctx) return;
+    if (chartEvolucao) chartEvolucao.destroy();
+
     // Group by date
     const counts = {};
     faltas.forEach(f => {
         const dStr = f.data?.toDate ? f.data.toDate().toLocaleDateString('pt-BR') : new Date(f.data).toLocaleDateString('pt-BR');
         counts[dStr] = (counts[dStr] || 0) + 1;
     });
-    
+
     // Sort keys by date
-    const sortedDates = Object.keys(counts).sort((a,b) => {
-        const [da,ma,ya] = a.split('/');
-        const [db,mb,yb] = b.split('/');
+    const sortedDates = Object.keys(counts).sort((a, b) => {
+        const [da, ma, ya] = a.split('/');
+        const [db, mb, yb] = b.split('/');
         return new Date(`${ya}-${ma}-${da}`) - new Date(`${yb}-${mb}-${db}`);
     });
-    
+
     const values = sortedDates.map(d => counts[d]);
-    
+
     // Create gradient
     let gradient = ctx.createLinearGradient(0, 0, 0, 400);
     gradient.addColorStop(0, 'rgba(79, 70, 229, 0.4)');
@@ -460,14 +537,14 @@ function exportarDashboardFaltasExcel() {
     faltas.forEach(f => {
         const func = funcionariosMap.get(f.funcionarioId);
         const setor = func ? (func.setor || 'Não Definido') : 'Não Definido';
-        
+
         if (!resumoSetor[setor]) {
             resumoSetor[setor] = {
                 funcionariosUnicos: new Set(),
                 totalFaltas: 0
             };
         }
-        
+
         resumoSetor[setor].funcionariosUnicos.add(f.funcionarioId);
         resumoSetor[setor].totalFaltas++;
         funcionariosUnicosGeral.add(f.funcionarioId);
@@ -477,8 +554,8 @@ function exportarDashboardFaltasExcel() {
 
     const dadosExportacao = Object.entries(resumoSetor).map(([setor, dados]) => {
         const qtdFuncionarios = dados.funcionariosUnicos.size;
-        const representatividade = totalFuncionariosComFalta > 0 
-            ? ((qtdFuncionarios / totalFuncionariosComFalta) * 100).toFixed(2) + '%' 
+        const representatividade = totalFuncionariosComFalta > 0
+            ? ((qtdFuncionarios / totalFuncionariosComFalta) * 100).toFixed(2) + '%'
             : '0%';
 
         return {
@@ -501,31 +578,55 @@ function exportarDashboardFaltasExcel() {
     });
 
     const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(dadosExportacao);
-    
-    // Ajustar largura das colunas
-    const wscols = [
-        {wch: 30}, // Setor
-        {wch: 25}, // Qtd. Funcionários
-        {wch: 15}, // Total Faltas
-        {wch: 30}  // % Representatividade
-    ];
-    ws['!cols'] = wscols;
 
-    XLSX.utils.book_append_sheet(wb, ws, "Resumo Faltas por Setor");
-    XLSX.writeFile(wb, "Dashboard_Faltas_Resumo.xlsx");
-    mostrarMensagem('Exportação concluída com sucesso!', 'success');
+    // Aba 1: Detalhamento Completo (com Previsão de Retorno)
+    const dadosDetalhados = faltas.map(f => {
+        const dObj = f.data?.toDate ? f.data.toDate() : new Date(f.data);
+        const func = funcionariosMap.get(f.funcionarioId);
+        return {
+            'Data': !isNaN(dObj.getTime()) ? dObj.toLocaleDateString('pt-BR') : '-',
+            'Colaborador': f.funcionarioNome || func?.nome || 'N/I',
+            'Setor': f.setor || func?.setor || 'Não Definido',
+            'Categoria / Motivo': f.motivo || 'N/I',
+            'Previsão de Retorno': f.previsaoRetorno || '-',
+            'Observações': f.observacao || ''
+        };
+    });
+    const wsDet = XLSX.utils.json_to_sheet(dadosDetalhados);
+    wsDet['!cols'] = [{ wch: 14 }, { wch: 32 }, { wch: 24 }, { wch: 26 }, { wch: 20 }, { wch: 38 }];
+    XLSX.utils.book_append_sheet(wb, wsDet, "Detalhamento Completo");
+
+    // Aba 2: Resumo por Setor
+    const ws = XLSX.utils.json_to_sheet(dadosExportacao);
+    ws['!cols'] = [{ wch: 30 }, { wch: 25 }, { wch: 15 }, { wch: 30 }];
+    XLSX.utils.book_append_sheet(wb, ws, "Resumo por Setor");
+
+    // Aba 3: Resumo por Motivo
+    const motivoCount = {};
+    faltas.forEach(f => {
+        const m = f.motivo || 'Não informado';
+        motivoCount[m] = (motivoCount[m] || 0) + 1;
+    });
+    const dadosMotivos = Object.entries(motivoCount)
+        .sort((a, b) => b[1] - a[1])
+        .map(([motivo, qtd]) => ({ 'Categoria / Motivo': motivo, 'Quantidade': qtd }));
+    const wsMot = XLSX.utils.json_to_sheet(dadosMotivos);
+    wsMot['!cols'] = [{ wch: 32 }, { wch: 14 }];
+    XLSX.utils.book_append_sheet(wb, wsMot, "Resumo por Motivo");
+
+    XLSX.writeFile(wb, `Inteligencia_Absenteismo_${new Date().toISOString().split('T')[0]}.xlsx`);
+    mostrarMensagem('Exportação completa em Excel concluída!', 'success');
 }
 
 function renderizarTabelaFaltasDiarias(faltas) {
     const tbody = document.getElementById('tabela-faltas-diarias-body');
     if (!tbody) return;
-    
+
     if (!faltas || faltas.length === 0) {
         tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted p-4"><i class="fas fa-check-circle fs-4 mb-2 d-block"></i> Nenhum registro encontrado.</td></tr>';
         return;
     }
-    
+
     // Sort by date desc
     faltas.sort((a, b) => {
         const d1 = a.data?.toDate ? a.data.toDate() : new Date(a.data);
@@ -536,7 +637,19 @@ function renderizarTabelaFaltasDiarias(faltas) {
     tbody.innerHTML = faltas.map(f => {
         const dObj = f.data?.toDate ? f.data.toDate() : new Date(f.data);
         const dateStr = dObj.toLocaleDateString('pt-BR');
-        
+        const motLower = String(f.motivo || '').toLowerCase();
+        const badgeStyle = motLower.includes('atestado')
+            ? 'background-color: #dcfce7; color: #166534; border: 1px solid #bbf7d0;'
+            : (motLower.includes('afastamento')
+                ? 'background-color: #fef3c7; color: #92400e; border: 1px solid #fde68a;'
+                : (motLower.includes('férias') || motLower.includes('ferias')
+                    ? 'background-color: #e0f2fe; color: #075985; border: 1px solid #bae6fd;'
+                    : 'background-color: #fee2e2; color: #991b1b; border: 1px solid #fecaca;'));
+
+        const prevHtml = f.previsaoRetorno
+            ? `<span class="badge rounded-pill px-2 py-1" style="background-color: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; font-size: 0.78rem;"><i class="far fa-calendar-check me-1"></i>${f.previsaoRetorno}</span>`
+            : '<span class="text-muted small">—</span>';
+
         return `
         <tr>
             <td class="ps-4 text-secondary fw-semibold">${dateStr}</td>
@@ -549,10 +662,11 @@ function renderizarTabelaFaltasDiarias(faltas) {
                 </div>
             </td>
             <td>
-                <span class="badge bg-danger bg-opacity-10 text-danger border border-danger border-opacity-25 px-2 py-1 rounded-pill" style="font-size: 0.75rem;">
+                <span class="badge px-2 py-1 rounded-pill" style="${badgeStyle} font-size: 0.75rem;">
                     ${f.motivo || 'N/I'}
                 </span>
             </td>
+            <td>${prevHtml}</td>
             <td>
                 <div class="text-muted text-truncate" style="max-width: 200px; font-size: 0.85rem;">
                     ${f.observacao || '<span class="opacity-50">Sem obs.</span>'}
@@ -567,14 +681,14 @@ function renderizarTabelaFaltasDiarias(faltas) {
     }).join('');
 }
 
-window.excluirFaltaDiaria = async function(id) {
-    if(!confirm('Deseja realmente remover este registro de falta?')) return;
+window.excluirFaltaDiaria = async function (id) {
+    if (!confirm('Deseja realmente remover este registro de falta?')) return;
     try {
         await firebase.firestore().collection('faltas_diarias').doc(id).delete();
-        if(typeof mostrarMensagem === 'function') mostrarMensagem('Registro removido com sucesso!', 'success');
+        if (typeof mostrarMensagem === 'function') mostrarMensagem('Registro removido com sucesso!', 'success');
         carregarDashboardFaltas(firebase.firestore());
-    } catch(e) {
+    } catch (e) {
         console.error(e);
-        if(typeof mostrarMensagem === 'function') mostrarMensagem('Erro ao remover: ' + e.message, 'error');
+        if (typeof mostrarMensagem === 'function') mostrarMensagem('Erro ao remover: ' + e.message, 'error');
     }
-}
+}

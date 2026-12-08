@@ -950,3 +950,62 @@ window.sincronizarAfastamentosLegados = async function() {
         mostrarMensagem('Erro ao sincronizar afastamentos legados.', 'error');
     }
 }
+
+
+// Exportação completa de Afastamentos para Excel (.xlsx) com Previsão de Retorno
+window.exportarAfastamentosExcel = async function() {
+    try {
+        if (typeof XLSX === 'undefined') {
+            const script = document.createElement('script');
+            script.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+            script.onload = () => window.exportarAfastamentosExcel();
+            document.head.appendChild(script);
+            return;
+        }
+
+        const [afSnap, funcSnap] = await Promise.all([
+            db.collection('afastamentos').get(),
+            db.collection('funcionarios').get()
+        ]);
+
+        const funcMap = new Map();
+        funcSnap.forEach(d => funcMap.set(d.id, d.data()));
+
+        const fmtDt = (v) => {
+            if (!v) return '-';
+            const dt = v.toDate ? v.toDate() : new Date(typeof v === 'string' && v.length === 10 ? `${v}T12:00:00` : v);
+            return !isNaN(dt.getTime()) ? dt.toLocaleDateString('pt-BR') : String(v);
+        };
+
+        const rows = afSnap.docs.map(doc => {
+            const a = doc.data();
+            const f = funcMap.get(a.funcionarioId) || {};
+            return {
+                'Colaborador': a.funcionarioNome || f.nome || 'N/I',
+                'Setor': a.setor || f.setor || 'N/I',
+                'Tipo': a.tipo || 'Afastamento',
+                'CID': a.cid || '-',
+                'Data Início': fmtDt(a.dataInicio || a.data_inicio),
+                'Previsão de Retorno': fmtDt(a.dataRetorno || a.dataFim || a.previsaoRetorno),
+                'Perícia INSS': fmtDt(a.dataPericia),
+                'Status': a.status || 'Pendente',
+                'Observações': a.observacao || a.motivo || ''
+            };
+        });
+
+        if (rows.length === 0) {
+            if (typeof mostrarMensagem === 'function') mostrarMensagem('Nenhum afastamento encontrado para exportar.', 'warning');
+            return;
+        }
+
+        const wb = XLSX.utils.book_new();
+        const ws = XLSX.utils.json_to_sheet(rows);
+        ws['!cols'] = [{ wch: 32 }, { wch: 22 }, { wch: 24 }, { wch: 12 }, { wch: 14 }, { wch: 20 }, { wch: 15 }, { wch: 14 }, { wch: 36 }];
+        XLSX.utils.book_append_sheet(wb, ws, 'Afastamentos');
+        XLSX.writeFile(wb, `Afastamentos_${new Date().toISOString().split('T')[0]}.xlsx`);
+        if (typeof mostrarMensagem === 'function') mostrarMensagem('Afastamentos exportados para Excel com sucesso!', 'success');
+    } catch (err) {
+        console.error('[Afastamentos] Erro ao exportar Excel:', err);
+        if (typeof mostrarMensagem === 'function') mostrarMensagem('Erro ao exportar afastamentos: ' + err.message, 'error');
+    }
+};

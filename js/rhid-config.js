@@ -642,6 +642,22 @@ async function verificarFaltasHoje() {
             }
         });
 
+        // Busca afastamentos ativos para obter previsão de retorno lançada no sistema
+        const mapAfastamentosAtivos = new Map();
+        try {
+            const afastSnap = await window.db.collection('afastamentos').get();
+            afastSnap.forEach(afDoc => {
+                const af = afDoc.data();
+                const st = String(af.status || '').toLowerCase();
+                if (st === 'retornou' || st === 'declinado' || st === 'encerrado') return;
+                const info = { id: afDoc.id, ...af };
+                if (af.funcionarioId) mapAfastamentosAtivos.set(String(af.funcionarioId), info);
+                if (af.cpf) mapAfastamentosAtivos.set(String(af.cpf).replace(/\D/g, ''), info);
+            });
+        } catch (e) {
+            console.warn('[Faltas Hoje] Aviso ao carregar afastamentos:', e);
+        }
+
         // Busca férias ativas (tendo como base o menu Cálculo de Férias - coleção 'ferias')
         const feriasSnap = await window.db.collection('ferias').get();
         const mapFeriasValidas = new Map();
@@ -719,6 +735,8 @@ async function verificarFaltasHoje() {
                 } else if (condLower.includes('sumido')) {
                     catSumidos.push(func);
                 } else if (condLower.includes('afastado') || condLower.includes('inss')) {
+                    const afastInfo = mapAfastamentosAtivos.get(String(func.id)) || (func.cpf ? mapAfastamentosAtivos.get(String(func.cpf).replace(/\D/g, '')) : null);
+                    if (afastInfo) func.afastamentoInfo = afastInfo;
                     catAfastado.push(func);
                 } else if (atestadoInfo) {
                     func.atestadoInfo = atestadoInfo;
@@ -946,6 +964,16 @@ async function verificarFaltasHoje() {
 
         container.innerHTML = html;
         window.__faltas_atuais = faltantes;
+        window.__absenteismo_lote_atual = {
+            dataStr: hoje,
+            faltantes,
+            catAtestado,
+            catAfastado,
+            catFerias,
+            catExterno,
+            catSemControle,
+            catSumidos
+        };
 
     } catch (e) {
         console.error("Erro verificar faltas:", e);
@@ -1817,9 +1845,31 @@ window.salvarAcaoFaltaRhid = async function() {
     }
 }
 
+function calcularProximoDiaUtilBR(baseDate) {
+    const d = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + 1);
+    while (d.getDay() === 0 || d.getDay() === 6) {
+        d.setDate(d.getDate() + 1);
+    }
+    return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+}
+
+function formatarDataParaBR(val) {
+    if (!val) return '';
+    if (typeof val === 'string') {
+        const clean = val.includes('T') ? val.split('T')[0] : val;
+        const p = clean.split('-');
+        if (p.length === 3) return `${p[2]}/${p[1]}/${p[0]}`;
+        return val;
+    }
+    const d = val.toDate ? val.toDate() : new Date(val);
+    if (isNaN(d.getTime())) return '';
+    return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+}
+
 window.salvarLoteFaltasRhid = async function() {
     const items = document.querySelectorAll('.falta-batch-item');
-    if (items.length === 0) return;
+    const loteAtual = window.__absenteismo_lote_atual || {};
+    if (items.length === 0 && !loteAtual.dataStr) return;
 
     // Pega a data selecionada no filtro (ou usa a de hoje)
     const dataInput = document.getElementById('rhid-faltas-data')?.value;
@@ -1830,11 +1880,15 @@ window.salvarLoteFaltasRhid = async function() {
     const y = hojeObj.getFullYear();
     const m = String(hojeObj.getMonth() + 1).padStart(2, '0');
     const d = String(hojeObj.getDate()).padStart(2, '0');
-    const dataReferencia = new Date(`${y}-${m}-${d}T00:00:00`);
+    const dataKey = `${y}-${m}-${d}`;
+    const dataReferencia = new Date(`${dataKey}T00:00:00`);
+    const proximoDiaUtilHoje = calcularProximoDiaUtilBR(new Date());
 
     const promessas = [];
+    const idsJaIncluidos = new Set();
     let qtdeSalvos = 0;
 
+    // 1. Itens da manutenção manual de Faltas Injustificadas (incluindo Atestado (não Lançado))
     items.forEach(item => {
         const funcId = item.getAttribute('data-id');
         const funcNome = item.getAttribute('data-nome');
@@ -1842,39 +1896,107 @@ window.salvarLoteFaltasRhid = async function() {
         const motivo = item.querySelector('.falta-batch-motivo').value;
         const obs = item.querySelector('.falta-batch-obs').value;
 
-        // Se nenhum motivo for selecionado, ignoramos esse funcionário no lote
         if (!motivo) return;
 
-        const dataSave = {
+        let previsaoRetorno = '';
+        if (motivo === 'Atestado (não Lançado)') {
+            previsaoRetorno = proximoDiaUtilHoje;
+        }
+
+        const docId = `${funcId}_${dataKey}`;
+        idsJaIncluidos.add(funcId);
+        promessas.push(window.db.collection('faltas_diarias').doc(docId).set({
             funcionarioId: funcId,
             funcionarioNome: funcNome,
             setor: funcSetor || 'N/I',
             data: dataReferencia,
             motivo: motivo,
+            previsaoRetorno: previsaoRetorno,
             observacao: obs,
+            origem: 'Manutenção em Lote RHiD',
             criado_em: firebase.firestore.FieldValue.serverTimestamp(),
             createdByUid: firebase.auth().currentUser?.uid || null
-        };
-        
-        promessas.push(window.db.collection('faltas_diarias').add(dataSave));
+        }, { merge: true }));
         qtdeSalvos++;
     });
 
+    // 2. Envia também Atestados, Afastamentos, Férias, Externo e Sumidos do dia para o Painel de Inteligência de Absenteísmo
+    const enfileirarCategoria = (lista, motivoPadrao, resolverInfo) => {
+        (lista || []).forEach(f => {
+            if (!f.id || idsJaIncluidos.has(f.id)) return;
+            idsJaIncluidos.add(f.id);
+            const extra = resolverInfo(f);
+            const docId = `${f.id}_${dataKey}`;
+            promessas.push(window.db.collection('faltas_diarias').doc(docId).set({
+                funcionarioId: f.id,
+                funcionarioNome: f.nome || 'N/I',
+                setor: f.setor || 'N/I',
+                data: dataReferencia,
+                motivo: extra.motivo || motivoPadrao,
+                previsaoRetorno: extra.previsaoRetorno || '',
+                observacao: extra.observacao || '',
+                origem: 'Manutenção em Lote RHiD',
+                criado_em: firebase.firestore.FieldValue.serverTimestamp(),
+                createdByUid: firebase.auth().currentUser?.uid || null
+            }, { merge: true }));
+            qtdeSalvos++;
+        });
+    };
+
+    enfileirarCategoria(loteAtual.catAtestado, 'Atestado Médico', (f) => {
+        let prev = '';
+        let obs = 'Atestado ativo no sistema';
+        if (f.atestadoInfo) {
+            const dias = Math.max(1, parseInt(f.atestadoInfo.dias || 1, 10));
+            const dtIni = f.atestadoInfo.data_atestado?.toDate ? f.atestadoInfo.data_atestado.toDate() : new Date(f.atestadoInfo.data_atestado);
+            if (!isNaN(dtIni.getTime())) {
+                const dtFim = new Date(dtIni.getFullYear(), dtIni.getMonth(), dtIni.getDate() + (dias - 1));
+                prev = calcularProximoDiaUtilBR(dtFim);
+            }
+            obs = `Atestado de ${f.atestadoInfo.dias || 1} dia(s) (${f.atestadoInfo.tipo || 'Doença'})`;
+        }
+        return { motivo: 'Atestado Médico', previsaoRetorno: prev, observacao: obs };
+    });
+
+    enfileirarCategoria(loteAtual.catAfastado, 'Afastamento Ativo', (f) => {
+        let prev = 'A definir (INSS)';
+        let obs = 'Afastamento ativo no sistema';
+        if (f.afastamentoInfo) {
+            const dtRet = f.afastamentoInfo.dataRetorno || f.afastamentoInfo.dataFim || f.afastamentoInfo.previsaoRetorno;
+            if (dtRet) prev = formatarDataParaBR(dtRet) || 'A definir (INSS)';
+            obs = `${f.afastamentoInfo.tipo || 'Afastamento'}${f.afastamentoInfo.cid ? ' • CID: ' + f.afastamentoInfo.cid : ''}`;
+        }
+        return { motivo: 'Afastamento Ativo', previsaoRetorno: prev, observacao: obs };
+    });
+
+    enfileirarCategoria(loteAtual.catFerias, 'Férias', (f) => {
+        let prev = '';
+        let obs = 'Em período de férias';
+        if (f.feriasInfo?.dataFim) {
+            const dtFim = f.feriasInfo.dataFim.toDate ? f.feriasInfo.dataFim.toDate() : new Date(String(f.feriasInfo.dataFim).split('T')[0] + 'T12:00:00');
+            if (!isNaN(dtFim.getTime())) prev = calcularProximoDiaUtilBR(dtFim);
+            obs = `Férias até ${formatarDataParaBR(f.feriasInfo.dataFim)}`;
+        }
+        return { motivo: 'Férias', previsaoRetorno: prev, observacao: obs };
+    });
+
+    enfileirarCategoria(loteAtual.catExterno, 'Trabalho Externo', () => ({ motivo: 'Trabalho Externo', previsaoRetorno: '', observacao: 'Atividade externa' }));
+    enfileirarCategoria(loteAtual.catSumidos, 'Colaborador Sumido', () => ({ motivo: 'Colaborador Sumido', previsaoRetorno: '', observacao: 'Sem contato / sumido' }));
+
     if (promessas.length === 0) {
-        if(typeof mostrarMensagem === 'function') mostrarMensagem('Nenhum motivo de falta foi selecionado para salvar.', 'warning');
+        if (typeof mostrarMensagem === 'function') mostrarMensagem('Nenhum registro selecionado para enviar ao painel de absenteísmo.', 'warning');
         return;
     }
 
     try {
-        if(typeof mostrarMensagem === 'function') mostrarMensagem('Salvando lote de faltas, aguarde...', 'info');
+        if (typeof mostrarMensagem === 'function') mostrarMensagem('Enviando lote completo para o Painel de Inteligência de Absenteísmo...', 'info');
         await Promise.all(promessas);
-        if(typeof mostrarMensagem === 'function') mostrarMensagem(`${qtdeSalvos} registros salvos com sucesso!`, 'success');
-        
-        // Atualiza a lista
+        if (typeof mostrarMensagem === 'function') mostrarMensagem(`${qtdeSalvos} registro(s) (faltas, atestados, afastamentos e demais ocorrências) enviados ao Painel de Inteligência de Absenteísmo!`, 'success');
+
         verificarFaltasHoje();
-    } catch(e) {
+    } catch (e) {
         console.error(e);
-        if(typeof mostrarMensagem === 'function') mostrarMensagem('Erro ao salvar lote: ' + e.message, 'error');
+        if (typeof mostrarMensagem === 'function') mostrarMensagem('Erro ao salvar lote: ' + e.message, 'error');
     }
 }
 
